@@ -13,8 +13,12 @@ from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
 from diagnostics import log_text
-from events_schema import BODY_LIMIT, EventError, compact, decode_event, parse_event, request_fingerprint
+from events_schema import (
+    BODY_LIMIT, EXPRESSIONS, TEXT_LIMIT, EventError, compact, decode_event, parse_event,
+    request_fingerprint,
+)
 from events_store import EventsStore
+from panel_auth import panel_write_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +161,18 @@ class EventsAPI:
             raise EventError("event_client_disconnected", 400) from None
         return bytes(body)
 
+    async def enqueue(self, document, *, source="default"):
+        # Retentativas preservam os valores originais mesmo após mudança de defaults.
+        result = await self.store.duplicate(
+            document["event_id"], request_fingerprint(document), source=source)
+        if result is not None:
+            return result
+        if document["kind"] == "command" and not self.config.actions_enabled:
+            raise EventError("event_actions_disabled", 403)
+        submission = parse_event(document, self.config)
+        self.validate_delivery(submission.document)
+        return await self.store.submit(submission, source=source)
+
     def router(self):
         router = APIRouter()
 
@@ -167,15 +183,7 @@ class EventsAPI:
                 self.authorize(request)
                 with self.request_slot():
                     document = decode_event(await self.body(request))
-                    # Retry de um pedido já validado conserva os defaults originais,
-                    # mesmo que o .env tenha mudado desde a primeira admissão.
-                    result = await self.store.duplicate(document["event_id"], request_fingerprint(document))
-                    if result is None:
-                        if document["kind"] == "command" and not self.config.actions_enabled:
-                            raise EventError("event_actions_disabled", 403)
-                        submission = parse_event(document, self.config)
-                        self.validate_delivery(submission.document)
-                        result = await self.store.submit(submission)
+                    result = await self.enqueue(document)
                     logger.info("Evento %s: status=%s duplicado=%s duracao_ms=%d",
                                 result["job_id"], result["status"], result["duplicate"],
                                 int((time.monotonic() - started) * 1000))
@@ -200,6 +208,83 @@ class EventsAPI:
                     result.update(delivery_available=capability["delivery_available"],
                                   delivery_reason=capability["delivery_reason"])
                     return response(result)
+            except EventError as error:
+                return response({"error": error.code}, error.status, error.retry_after)
+
+        return router
+
+    def panel_router(self, authenticated, has_credentials, control, is_busy):
+        router = APIRouter(prefix="/api/panel/events")
+
+        def denial(request, write=False):
+            if not has_credentials():
+                return response({"error": "panel_credentials_required"}, 503)
+            if not authenticated(request.headers):
+                return JSONResponse({"error": "panel_unauthorized"}, status_code=401,
+                    headers={"WWW-Authenticate": 'Basic realm="Juvenal"', "Cache-Control": "no-store"})
+            if write and not panel_write_allowed(request, "x-juvenal-events-panel"):
+                return response({"error": "panel_origin_rejected"}, 403)
+            return None
+
+        def availability():
+            reason = self.unavailable() or ("notification_device_token_missing" if not control.token else "")
+            _, delivery_reason = self.delivery_capability()
+            return {"available": not bool(reason), "reason": reason or None,
+                    "online": control.online,
+                    "busy": is_busy() or control.state not in {None, "idle"},
+                    "expressions": sorted(EXPRESSIONS),
+                    "device_expressions": control.expressions,
+                    "speech_available": bool(not reason and control.playback_available()),
+                    "delivery_reason": reason or delivery_reason,
+                    "text_limit": TEXT_LIMIT}
+
+        @router.get("")
+        async def panel_event_capabilities(request: Request):
+            blocked = denial(request)
+            return blocked if blocked is not None else response(availability())
+
+        @router.post("")
+        async def submit_panel_event(request: Request):
+            blocked = denial(request, write=True)
+            if blocked is not None:
+                return blocked
+            try:
+                reason = self.unavailable()
+                if reason:
+                    raise EventError(reason, 503, 5)
+                if not control.token:
+                    raise EventError("notification_device_token_missing", 503)
+                with self.request_slot():
+                    document = decode_event(await self.body(request))
+                    allowed = {"schema_version", "event_id", "kind", "expression"}
+                    if document["kind"] == "notification":
+                        allowed.add("text")
+                    if document["kind"] == "command" or set(document) - allowed:
+                        raise EventError("panel_event_invalid")
+                    if document["kind"] == "notification":
+                        document["humanize"] = False
+                    result = await self.enqueue(document, source="panel")
+                    logger.info("Evento do painel %s: status=%s duplicado=%s",
+                                result["job_id"], result["status"], result["duplicate"])
+                    return response(result, 200 if result["duplicate"] else 202)
+            except EventError as error:
+                return response({"error": error.code}, error.status, error.retry_after)
+
+        @router.get("/{job_id}")
+        async def read_panel_event(job_id: str, request: Request):
+            blocked = denial(request)
+            if blocked is not None:
+                return blocked
+            try:
+                if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+                    raise EventError("event_not_found", 404)
+                reason = self.unavailable()
+                if reason:
+                    raise EventError(reason, 503, 5)
+                job = await self.store.get(job_id, source="panel")
+                return response({"job": {key: job[key] for key in (
+                    "job_id", "kind", "status", "action_status", "delivery_status", "error")},
+                    "availability": availability()})
             except EventError as error:
                 return response({"error": error.code}, error.status, error.retry_after)
 

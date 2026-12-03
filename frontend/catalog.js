@@ -1,11 +1,13 @@
 (() => {
   const byId = (id) => document.getElementById(id);
-  const dialog = byId("catalog-dialog");
+  const section = byId("catalog-section");
+  const view = byId("automation-view");
   const form = byId("catalog-form");
   const status = byId("catalog-status");
   let snapshot = null;
   let editingId = null;
   let pending = false;
+  let attempted = false;
 
   const messages = {
     catalog_admin_credentials_required: "Configure PANEL_USERNAME e PANEL_PASSWORD no .env e reinicie para administrar.",
@@ -30,13 +32,13 @@
 
   function lock(value) {
     pending = value;
-    dialog.querySelectorAll("button, input, select, textarea").forEach((element) => {
-      if (element.id !== "catalog-close") element.disabled = value;
+    section.querySelectorAll("button, input, select, textarea").forEach((element) => {
+      element.disabled = value;
     });
     if (!value) {
       byId("catalog-new").disabled = !snapshot?.revision;
       byId("automation-id").disabled = editingId !== null;
-      dialog.querySelectorAll("[data-entity-required]").forEach((element) => {
+      section.querySelectorAll("[data-entity-required]").forEach((element) => {
         element.disabled = true;
       });
     }
@@ -96,6 +98,7 @@
 
   async function reload() {
     if (pending) return;
+    attempted = true;
     lock(true);
     try {
       snapshot = await request();
@@ -239,10 +242,13 @@
     save(editingId === null ? [...snapshot.automations, entry] :
       snapshot.automations.map((item) => item.id === editingId ? entry : item));
   });
-  byId("catalog-open").onclick = () => { dialog.showModal(); reload(); };
-  byId("catalog-close").onclick = () => dialog.close();
+  function loadOnEntry() {
+    if (!view.hidden && !attempted) reload();
+  }
+  document.addEventListener("panel:route", loadOnEntry);
   byId("catalog-reload").onclick = reload;
   byId("catalog-new").onclick = () => editEntry();
   byId("catalog-cancel").onclick = () => { form.classList.add("hidden"); editingId = null; };
   byId("automation-action").onchange = () => parameters();
+  loadOnEntry();
 })();

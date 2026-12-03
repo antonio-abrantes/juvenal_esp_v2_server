@@ -1,86 +1,138 @@
 <!DOCTYPE html>
-<html lang="pt">
+<html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Voice Agent — Juvehnal</title>
+  <title>Ao Vivo · Juvenal</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <div class="container">
-    <header>
-      <div class="logo">🎙️</div>
-      <h1>Voice Agent</h1>
-      <div id="status-badge" class="badge idle">Aguardando "juvehnal"</div>
-    </header>
-
-    <div id="wake-word-anim" class="wake-anim hidden">
-      <div class="ripple"></div>
-      <span>Diga "juvehnal"...</span>
+  <header class="topbar">
+    <button id="menu-toggle" class="menu-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="panel-nav">
+      <span aria-hidden="true">☰</span>
+    </button>
+    <a class="brand" href="/" data-route><span class="brand-mark" aria-hidden="true">J</span> Juvenal</a>
+    <div class="connection" role="status">
+      <span id="connection-dot" class="dot disconnected" aria-hidden="true"></span>
+      <span id="connection-label">Conectando</span>
     </div>
+  </header>
 
-    <div id="listening-anim" class="listen-anim hidden">
-      <div class="bars">
-        <span></span><span></span><span></span><span></span><span></span>
-      </div>
-      <p id="partial-text" class="partial-text"></p>
-    </div>
+  <div class="dashboard">
+    <nav id="panel-nav" class="panel-nav" aria-label="Navegação principal">
+      <a href="/" data-route aria-current="page">
+        <span class="nav-icon" aria-hidden="true">🎙️</span> Ao Vivo
+      </a>
+      <a href="/automacoes" data-route>
+        <span class="nav-icon" aria-hidden="true">⚡</span> Automações
+      </a>
+    </nav>
 
-    <div class="conversation" id="conversation">
-      <div class="empty-state">
-        <p>💬 Diga <strong>"juvehnal"</strong> para começar</p>
-        <small>O agente está ouvindo em segundo plano</small>
-      </div>
-    </div>
+    <main class="workspace">
+      <section id="live-view" class="view" aria-labelledby="live-title">
+        <div class="page-header">
+          <h1 id="live-title" tabindex="-1">Ao Vivo</h1>
+          <div id="status-badge" class="badge idle" role="status">Aguardando “Juvenal”</div>
+        </div>
+        <section class="card live-card" aria-labelledby="conversation-title">
+          <div class="card-header">
+            <h2 id="conversation-title">Conversa</h2>
+            <button id="clear-btn" type="button" disabled>Limpar conversa</button>
+          </div>
+          <div id="wake-word-anim" class="wake-anim hidden" aria-hidden="true">
+            <div class="ripple"></div>
+          </div>
+          <div id="listening-anim" class="listen-anim hidden">
+            <div class="bars" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <p id="partial-text" class="partial-text"></p>
+          </div>
+          <div class="conversation" id="conversation">
+            <div class="empty-state"><p>Diga <strong>“Juvenal”</strong> para começar.</p></div>
+          </div>
+        </section>
+      </section>
 
-    <div class="controls">
-      <button id="clear-btn" onclick="clearHistory()">🗑️ Limpar conversa</button>
-      <button id="catalog-open" type="button">Automações</button>
-      <div id="connection-dot" class="dot disconnected" title="WebSocket"></div>
-    </div>
+      <section id="automation-view" class="view" aria-labelledby="automation-view-title" hidden>
+        <div class="page-header">
+          <h1 id="automation-view-title" tabindex="-1">Automações</h1>
+          <p id="event-availability" class="device-state" role="status">Consultando o ESP32…</p>
+        </div>
+        <div class="automation-grid">
+          <section class="card" aria-labelledby="reaction-title">
+            <h2 id="reaction-title">Expressões</h2>
+            <p class="muted">Escolha uma expressão para o rosto do Juvenal.</p>
+            <div id="expression-tags" class="tags" aria-label="Expressões disponíveis"></div>
+            <button id="send-reaction" type="button" disabled>Mostrar expressão</button>
+          </section>
+          <section class="card" aria-labelledby="speech-title">
+            <h2 id="speech-title">Enviar mensagem</h2>
+            <form id="speech-form">
+              <label for="speech-text">Texto da fala</label>
+              <textarea id="speech-text" rows="4" maxlength="2048" placeholder="O que o Juvenal deve falar?" required></textarea>
+              <label for="speech-expression">Expressão durante a fala</label>
+              <select id="speech-expression">
+                <option value="neutral">Neutro</option>
+              </select>
+              <p id="speech-availability" class="muted"></p>
+              <button id="send-speech" class="primary" type="submit" disabled>Enviar para o Juvenal</button>
+            </form>
+          </section>
+        </div>
+
+        <p id="event-feedback" class="event-feedback" role="status" hidden></p>
+        <section id="event-receipt" class="card receipt" aria-labelledby="event-title" hidden>
+          <h2 id="event-title">Último envio</h2>
+          <dl>
+            <div><dt>Fila</dt><dd id="event-queue"></dd></div>
+            <div><dt>Automação</dt><dd id="event-action"></dd></div>
+            <div><dt>Entrega ao ESP32</dt><dd id="event-delivery"></dd></div>
+          </dl>
+        </section>
+
+        <section id="catalog-section" class="card" aria-labelledby="catalog-title">
+          <h2 id="catalog-title">Catálogo do Home Assistant</h2>
+          <p class="muted">As permissões e confirmações de cada cadastro valem na execução pelo Juvenal.</p>
+          <p id="catalog-status" role="status" aria-live="polite"></p>
+          <div class="catalog-toolbar">
+            <button id="catalog-reload" type="button">Recarregar</button>
+            <button id="catalog-new" type="button" disabled>Nova automação</button>
+          </div>
+          <ul id="catalog-list"></ul>
+          <form id="catalog-form" class="hidden">
+            <label>ID estável <input id="automation-id" required maxlength="64" pattern="[a-z][a-z0-9_-]{0,63}"></label>
+            <label>Título <input id="automation-title" required maxlength="100"></label>
+            <label>Descrição <input id="automation-description" maxlength="400"></label>
+            <label><input id="automation-enabled" type="checkbox"> Habilitada no catálogo</label>
+            <label>Ação <select id="automation-action"></select></label>
+            <fieldset id="automation-parameters"><legend>Parâmetros permitidos</legend></fieldset>
+            <label>Exemplos e sinônimos, um por linha
+              <textarea id="automation-examples" rows="3" maxlength="1280"></textarea>
+            </label>
+            <label>Identidades permitidas, separadas por vírgula
+              <input id="automation-permissions" required value="local, web:operator" maxlength="1024">
+            </label>
+            <small>local: microfone do servidor; web:operator: operador do painel; esp:ID: dispositivo autenticado.</small>
+            <label>Confirmação
+              <select id="automation-confirmation">
+                <option value="always">Exigir confirmação</option>
+                <option value="never">Executar sem confirmação adicional</option>
+              </select>
+            </label>
+            <label>Orientação de resultado <input id="automation-result-hint" maxlength="200"></label>
+            <div class="catalog-toolbar">
+              <button type="submit">Salvar</button>
+              <button id="catalog-cancel" type="button">Cancelar edição</button>
+            </div>
+          </form>
+        </section>
+      </section>
+    </main>
   </div>
-
-  <dialog id="catalog-dialog" aria-labelledby="catalog-title">
-    <div class="catalog-header">
-      <h2 id="catalog-title">Automações</h2>
-      <button id="catalog-close" type="button" aria-label="Fechar catálogo">Fechar</button>
-    </div>
-    <p class="catalog-note">Cadastros não executam ações. A execução depende das ferramentas configuradas no servidor.</p>
-    <p id="catalog-status" role="status" aria-live="polite"></p>
-    <div class="catalog-toolbar">
-      <button id="catalog-reload" type="button">Recarregar</button>
-      <button id="catalog-new" type="button" disabled>Nova automação</button>
-    </div>
-    <ul id="catalog-list"></ul>
-    <form id="catalog-form" class="hidden">
-      <label>ID estável <input id="automation-id" required maxlength="64" pattern="[a-z][a-z0-9_-]{0,63}"></label>
-      <label>Título <input id="automation-title" required maxlength="100"></label>
-      <label>Descrição <input id="automation-description" maxlength="400"></label>
-      <label><input id="automation-enabled" type="checkbox"> Habilitada no catálogo</label>
-      <label>Ação <select id="automation-action"></select></label>
-      <fieldset id="automation-parameters"><legend>Parâmetros permitidos</legend></fieldset>
-      <label>Exemplos e sinônimos, um por linha
-        <textarea id="automation-examples" rows="3" maxlength="1280"></textarea>
-      </label>
-      <label>Identidades permitidas, separadas por vírgula
-        <input id="automation-permissions" required value="local, web:operator" maxlength="1024">
-      </label>
-      <small>local: microfone do servidor; web:operator: operador do painel; esp:ID: dispositivo autenticado.</small>
-      <label>Confirmação
-        <select id="automation-confirmation">
-          <option value="always">Exigir confirmação</option>
-          <option value="never">Executar sem confirmação adicional</option>
-        </select>
-      </label>
-      <label>Orientação de resultado <input id="automation-result-hint" maxlength="200"></label>
-      <div class="catalog-toolbar">
-        <button type="submit">Salvar</button>
-        <button id="catalog-cancel" type="button">Cancelar edição</button>
-      </div>
-    </form>
-  </dialog>
 
   <script src="/static/app.js"></script>
   <script src="/static/catalog.js"></script>
+  <script src="/static/panel-events.js"></script>
 </body>
 </html>

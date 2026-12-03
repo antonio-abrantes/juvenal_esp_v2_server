@@ -318,15 +318,19 @@ app = FastAPI(title="Juvenal Server", lifespan=lifespan)
 app.include_router(create_catalog_router(
     catalog, panel_authenticated, lambda: engine.tools if engine else None))
 app.include_router(events_api.router())
+app.include_router(events_api.panel_router(
+    panel_authenticated, lambda: bool(settings.panel_username), device_control,
+    lambda: bool(engine and (engine.active or engine.workers_busy))))
 frontend_dir = PROJECT_ROOT / "frontend"
 app.mount("/static", StaticFiles(directory=str(frontend_dir)), name="static")
 
 
 @app.get("/")
+@app.get("/automacoes")
 async def serve_index(request: Request):
     if not panel_authenticated(request.headers):
         return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Juvenal"'})
-    return FileResponse(frontend_dir / "index.html")
+    return FileResponse(frontend_dir / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/health")

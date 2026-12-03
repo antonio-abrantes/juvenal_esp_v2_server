@@ -184,14 +184,14 @@ class EventsStore:
             logger.warning("Não foi possível iniciar o worker de eventos (%s)", type(error).__name__)
             await self.close()
 
-    def _insert(self, submission):
+    def _insert(self, submission, source):
         now = time.time()
         self._sweep(now)
         document = submission.document
         with self._transaction() as connection:
             previous = connection.execute(
                 "SELECT job_id,status,payload_hash,request_hash FROM events WHERE source=? AND event_id=?",
-                ("default", document["event_id"])).fetchone()
+                (source, document["event_id"])).fetchone()
             if previous is not None:
                 if (previous["payload_hash"] != submission.payload_hash
                         and previous["request_hash"] != submission.request_hash):
@@ -206,7 +206,7 @@ class EventsStore:
                 job_id,source,event_id,payload_hash,request_hash,payload_json,kind,device_id,
                 expression,humanize,received_at,expires_at,updated_at,status,action_status,delivery_status)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,'not_started')""",
-                (job_id, "default", document["event_id"], submission.payload_hash, submission.request_hash,
+                (job_id, source, document["event_id"], submission.payload_hash, submission.request_hash,
                  submission.payload_json, document["kind"], document["device_id"], document["expression"],
                  int(document["humanize"]) if "humanize" in document else None,
                  now, now + document["expires_in_seconds"], now,
@@ -214,26 +214,26 @@ class EventsStore:
         self.pending_jobs = count + 1
         return {"job_id": job_id, "status": "queued", "duplicate": False}
 
-    async def submit(self, submission):
-        return await self._call(self._guard, self._insert, submission)
+    async def submit(self, submission, *, source="default"):
+        return await self._call(self._guard, self._insert, submission, source)
 
-    def _duplicate(self, event_id, request_hash):
+    def _duplicate(self, event_id, request_hash, source):
         self._sweep(time.time())
         row = self._connection.execute("""SELECT job_id,status FROM events
-            WHERE source='default' AND event_id=? AND request_hash=?""",
-            (event_id, request_hash)).fetchone()
+            WHERE source=? AND event_id=? AND request_hash=?""",
+            (source, event_id, request_hash)).fetchone()
         return ({"job_id": row["job_id"], "status": row["status"], "duplicate": True}
                 if row is not None else None)
 
-    async def duplicate(self, event_id, request_hash):
-        return await self._call(self._guard, self._duplicate, event_id, request_hash)
+    async def duplicate(self, event_id, request_hash, *, source="default"):
+        return await self._call(self._guard, self._duplicate, event_id, request_hash, source)
 
-    def _read(self, job_id):
+    def _read(self, job_id, source):
         self._sweep(time.time())
         row = self._connection.execute(
             """SELECT job_id,event_id,kind,device_id,expression,humanize,received_at,expires_at,
                 updated_at,finished_at,status,action_status,action_code,delivery_status,error,payload_json,humanization
-                FROM events WHERE job_id=? AND source='default'""", (job_id,)).fetchone()
+                FROM events WHERE job_id=? AND source=?""", (job_id, source)).fetchone()
         if row is None:
             raise EventError("event_not_found", 404)
         result = {key: row[key] for key in (
@@ -251,8 +251,8 @@ class EventsStore:
             result["content"] = json.loads(row["payload_json"])
         return result
 
-    async def get(self, job_id):
-        return await self._call(self._guard, self._read, job_id)
+    async def get(self, job_id, *, source="default"):
+        return await self._call(self._guard, self._read, job_id, source)
 
     def _next_command(self):
         row = self._connection.execute("""SELECT job_id,payload_json,expires_at FROM events
