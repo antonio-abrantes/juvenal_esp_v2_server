@@ -24,7 +24,10 @@ from locale_preferences import LocalePreferences
 from llm_client import LLMClient
 from response_output import ResponseOutput
 from runtime import CapacityBusy
-from diagnostics import log_text
+from diagnostics import PANEL_LOG, log_text
+from panel_diagnostics import PanelDiagnostics
+from panel_operations_api import create_operations_router
+from panel_settings import effective_settings
 from tools.coordinator import ToolsCoordinator
 from esp_transport import ESPTransport
 from events_api import EventsAPI
@@ -46,6 +49,7 @@ agent_state = "idle"
 resume_task = None
 catalog = CatalogStore(settings.data_dir)
 locales = LocalePreferences(settings.data_dir)
+panel_diagnostics = PanelDiagnostics(settings.data_dir)
 esp_transport = None
 events_api = EventsAPI(settings.data_dir, events_settings)
 device_control = DeviceControl(events_api, settings.esp_token)
@@ -57,7 +61,7 @@ def spawn(coroutine, name):
     def finished(item):
         tasks.discard(item)
         if not item.cancelled() and item.exception():
-            logger.warning("Tarefa %s terminou com falha controlada", name)
+            logger.warning("Tarefa %s terminou com falha controlada", name, extra=PANEL_LOG)
     task.add_done_callback(finished)
     return task
 
@@ -234,7 +238,7 @@ async def on_wake_word_detected():
 
 
 @asynccontextmanager
-async def lifespan(app):
+async def server_lifespan():
     global engine, transcriber, wake_detector, esp_transport
     await asyncio.to_thread(locales.load)
     output = ResponseOutput()
@@ -256,7 +260,8 @@ async def lifespan(app):
                     options["output_device"] = None
             output.engine = await asyncio.to_thread(create_tts_engine, **options)
         except Exception:
-            logger.warning("Motor de saída indisponível; veja dependências/modelo. Sem fallback de destino.")
+            logger.warning("Motor de saída indisponível; veja dependências/modelo. Sem fallback de destino.",
+                           extra=PANEL_LOG)
     if settings.stt_enabled:
         try:
             from transcriber import create_transcriber
@@ -264,7 +269,8 @@ async def lifespan(app):
         except Exception as error:
             logger.warning("STT indisponível (%s): %s; confira ASR_BACKEND, dependências e modelo. "
                            "Sem troca automática de backend; entrada textual continua disponível.",
-                           type(error).__name__, log_text(error, limit=1024))
+                           type(error).__name__, log_text(error, limit=1024),
+                           extra={"panel_diagnostic": "STT indisponível. Confira o backend, modelo e dependências."})
     tools = ToolsCoordinator(catalog, llm.provider, lambda: locales.current)
     engine = ConversationEngine(llm, output, broadcast, set_state, transcriber,
                                 tools=tools, locale_preferences=locales)
@@ -289,12 +295,13 @@ async def lifespan(app):
                         if not engine.closing else None)
                 wake_detector.start_listening(detected)
             except Exception:
-                logger.warning("Wake local indisponível; início manual continua disponível.")
+                logger.warning("Wake local indisponível; início manual continua disponível.", extra=PANEL_LOG)
         events_api.start()
         notifications.start(engine)
         event_actions.start(engine)
         logger.info("Juvenal pronto: saída=%s entrada_local=%s stt=%s",
-                    settings.output_mode, settings.local_voice_enabled, transcriber is not None)
+                    settings.output_mode, settings.local_voice_enabled, transcriber is not None,
+                    extra=PANEL_LOG)
         yield
     finally:
         engine.closing = True
@@ -336,7 +343,29 @@ async def lifespan(app):
                 pass
         connected_clients.clear()
         device_clients.clear()
-        logger.info("Juvenal encerrando sem repetir ações ou entregas")
+        logger.info("Juvenal encerrando sem repetir ações ou entregas", extra=PANEL_LOG)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    async with panel_diagnostics.capture(), server_lifespan():
+        yield
+
+
+async def read_panel_settings():
+    output_engine = engine.output.engine if engine else None
+    return await effective_settings(engine, transcriber, {
+        "tts": output_engine is not None or notifications.speech is not None,
+        "output_tts": (output_engine is not None and (settings.output_mode != "esp32"
+                      or hasattr(output_engine, "synthesize_pcm"))),
+        "ha_tts_enabled": hass_settings.availability()[0] and hass_settings.mode == "api"
+                          and bool(settings.esp_token),
+        "event_tts_enabled": events_settings.enabled and bool(settings.esp_token),
+        "events": events_api.capability(),
+        "event_actions_enabled": events_settings.actions_enabled,
+        "esp_control": device_control.online,
+        "esp_voice": bool(device_clients or esp_transport and esp_transport.connections),
+    })
 
 
 app = FastAPI(title="Juvenal Server", lifespan=lifespan)
@@ -344,6 +373,8 @@ app.include_router(create_catalog_router(
     catalog, panel_authenticated, lambda: engine.tools if engine else None))
 app.include_router(create_locale_router(
     locales, panel_authenticated, lambda: bool(settings.panel_username)))
+app.include_router(create_operations_router(
+    panel_diagnostics, read_panel_settings, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(events_api.router())
 app.include_router(events_api.panel_router(
     panel_authenticated, lambda: bool(settings.panel_username), device_control,
@@ -355,6 +386,7 @@ app.mount("/static", StaticFiles(directory=str(frontend_dir)), name="static")
 @app.get("/")
 @app.get("/automacoes")
 @app.get("/configuracoes")
+@app.get("/diagnostico")
 async def serve_index(request: Request):
     if not panel_authenticated(request.headers):
         return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Juvenal"'})

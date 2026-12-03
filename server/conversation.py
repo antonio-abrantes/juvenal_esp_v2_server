@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from uuid import uuid4
 
 from config import settings, tool_settings
-from diagnostics import log_text
+from diagnostics import PANEL_LOG, log_text
 from dismissal_checker import is_dismissal
 from llm_client import LLMError
 from locale_preferences import ServerLocale
@@ -160,7 +160,7 @@ class ConversationEngine:
         log("Turno %s: entrega=%s destino=%s erro=%s http=%s duração_ms=%s",
             session.turn_id, result.status, result.mode, result.error or "none",
             result.http_status if result.http_status is not None else "none",
-            elapsed_ms if elapsed_ms is not None else "n/a")
+            elapsed_ms if elapsed_ms is not None else "n/a", extra=PANEL_LOG)
 
     async def process_turn(self, text, session, classify_dismissal=False):
         session.check()
@@ -200,7 +200,7 @@ class ConversationEngine:
             session.context.pending_action = None
             had_tools = self._preserve_interrupted_trace(session, trace)
             code = str(exc) if isinstance(exc, LLMError) else "conversation_failed"
-            logger.warning("Turno %s falhou: %s", session.turn_id, code)
+            logger.warning("Turno %s falhou: %s", session.turn_id, code, extra=PANEL_LOG)
             await self.event(session, "assistant_end", status="failed")
             await self.event(session, "error", code=code)
             # Resposta parcial nunca é sintetizada nem enviada ao endpoint.
@@ -214,7 +214,7 @@ class ConversationEngine:
         trace.append({"role": "assistant", "content": response})
         session.context.commit_messages(trace)
         logger.info("Turno %s: resposta concluída em %d ms", session.turn_id,
-                    int((time.monotonic() - started) * 1000))
+                    int((time.monotonic() - started) * 1000), extra=PANEL_LOG)
         await self.event(session, "assistant_end", status="complete")
         if session.hass_delivery != "external":
             await self.set_state("speaking")

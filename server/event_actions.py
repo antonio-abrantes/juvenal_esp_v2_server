@@ -88,8 +88,7 @@ class EventActions:
     async def record(self, job_id, outcome):
         while True:
             try:
-                if await self.store.finish_action(job_id, *outcome):
-                    logger.info("Evento %s: ação=%s motivo=%s", job_id, outcome[0], outcome[1])
+                await self.store.finish_action(job_id, *outcome)
                 return
             except EventError:
                 if self.events.closing:

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
-from diagnostics import log_text
+from diagnostics import PANEL_LOG, log_text
 from events_schema import (
     BODY_LIMIT, EXPRESSIONS, TEXT_LIMIT, EventError, compact, decode_event, parse_event,
     request_fingerprint,
@@ -82,7 +82,7 @@ class EventsAPI:
     def _log_status(self):
         reason = self.unavailable()
         logger.info("Eventos: habilitado=%s recepcao=%s motivo=%s etapa=actions",
-                    self.config.enabled, not bool(reason), reason or "ready")
+                    self.config.enabled, not bool(reason), reason or "ready", extra=PANEL_LOG)
 
     async def _run(self):
         try:
@@ -97,7 +97,7 @@ class EventsAPI:
                     pass
         except Exception as error:
             self._failure = "events_worker_unavailable"
-            logger.warning("Worker de eventos indisponível (%s)", type(error).__name__)
+            logger.warning("Worker de eventos indisponível (%s)", type(error).__name__, extra=PANEL_LOG)
 
     async def close(self):
         self.closing = True
@@ -186,14 +186,14 @@ class EventsAPI:
                     result = await self.enqueue(document)
                     logger.info("Evento %s: status=%s duplicado=%s duracao_ms=%d",
                                 result["job_id"], result["status"], result["duplicate"],
-                                int((time.monotonic() - started) * 1000))
+                                int((time.monotonic() - started) * 1000), extra=PANEL_LOG)
                     if self.config.log_content:
                         logger.info("Evento %s: conteudo recebido: %s", result["job_id"],
                                     log_text(compact(document), 4096))
                     return response(result, 200 if result["duplicate"] else 202)
             except EventError as error:
                 logger.info("POST de evento recusado: %s; duracao_ms=%d", error.code,
-                            int((time.monotonic() - started) * 1000))
+                            int((time.monotonic() - started) * 1000), extra=PANEL_LOG)
                 return response({"error": error.code}, error.status, error.retry_after)
 
         @router.get("/api/events/{job_id}")
@@ -265,7 +265,7 @@ class EventsAPI:
                         document["humanize"] = False
                     result = await self.enqueue(document, source="panel")
                     logger.info("Evento do painel %s: status=%s duplicado=%s",
-                                result["job_id"], result["status"], result["duplicate"])
+                                result["job_id"], result["status"], result["duplicate"], extra=PANEL_LOG)
                     return response(result, 200 if result["duplicate"] else 202)
             except EventError as error:
                 return response({"error": error.code}, error.status, error.retry_after)

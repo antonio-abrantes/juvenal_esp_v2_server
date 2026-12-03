@@ -9,10 +9,12 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from diagnostics import PANEL_LOG
 from events_schema import EventError
 
 logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
+RESULT_LEVEL = {"failed": logging.ERROR, "unknown": logging.WARNING, "expired": logging.WARNING}
 
 
 def utc_text(stamp):
@@ -65,6 +67,8 @@ class EventsStore:
         # Expiração de fila não representa efeito iniciado ou tentativa de entrega.
         connection = self._connection
         with self._transaction():
+            expired = connection.execute("""SELECT job_id FROM events
+                WHERE status='queued' AND expires_at<=?""", (now,)).fetchall()
             connection.execute("""UPDATE events SET status='expired',
                 error='event_expired', finished_at=expires_at, updated_at=?, payload_json=NULL,
                 action_code=CASE WHEN action_status='pending' THEN 'event_expired' ELSE action_code END,
@@ -76,6 +80,8 @@ class EventsStore:
                                (now - self.config.retention_days * 86400,))
             connection.execute("""DELETE FROM event_prepared WHERE job_id IN
                 (SELECT job_id FROM events WHERE finished_at IS NOT NULL)""")
+        for row in expired:
+            logger.warning("Evento %s: fila=expired; prazo atingido", row["job_id"], extra=PANEL_LOG)
         self.pending_jobs = connection.execute(
             "SELECT COUNT(*) FROM events WHERE finished_at IS NULL").fetchone()[0]
 
@@ -168,7 +174,7 @@ class EventsStore:
         except Exception as error:
             self.error = "events_storage_unavailable"
             logger.warning("Armazenamento de eventos indisponível (%s); sem expor dados/SQL",
-                           type(error).__name__)
+                           type(error).__name__, extra=PANEL_LOG)
             raise EventError(self.error, 503, 5) from None
 
     async def start(self):
@@ -298,6 +304,9 @@ class EventsStore:
                 (status, action_status, code, delivery, error, finished, now, job_id))
         if finished is not None:
             self.pending_jobs = max(0, self.pending_jobs - 1)
+        logger.log(RESULT_LEVEL.get(status, logging.INFO),
+                   "Evento %s: ação=%s; entrega=%s; fila=%s; motivo=%s",
+                   job_id, action_status, delivery, status, code, extra=PANEL_LOG)
         return True
 
     async def finish_action(self, job_id, action_status, code, speech=""):
@@ -386,6 +395,8 @@ class EventsStore:
                 connection.execute("DELETE FROM event_prepared WHERE job_id=?", (job_id,))
         if changed.rowcount:
             self.pending_jobs = max(0, self.pending_jobs - 1)
+            logger.log(RESULT_LEVEL.get(status, logging.INFO), "Evento %s: entrega=%s; motivo=%s",
+                       job_id, status, error or "none", extra=PANEL_LOG)
         return changed.rowcount == 1
 
     async def finish_delivery(self, job_id, status, error=""):

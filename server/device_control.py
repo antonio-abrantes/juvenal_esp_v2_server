@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from starlette.websockets import WebSocketDisconnect
 
+from diagnostics import PANEL_LOG
 from events_schema import EXPRESSIONS, EventError
 from tools.registry import ArgumentError, decode_json
 
@@ -118,7 +119,7 @@ class DeviceControl:
             self.expressions = tuple(expressions)
             self.delivery_peer = ws.headers.getlist(DELIVERY_HEADER) == ["1"]
             self.speaker_available = hello["playback"]
-            logger.info("Controle de eventos conectado")
+            logger.info("Controle de eventos conectado", extra=PANEL_LOG)
             reader = asyncio.create_task(receive(ws))
             offer = None
             offer_deadline = 0.0

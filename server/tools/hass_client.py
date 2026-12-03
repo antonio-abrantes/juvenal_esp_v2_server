@@ -10,7 +10,7 @@ import requests
 
 from automation_catalog import ACTIONS, CatalogError
 from config import hass_settings, settings
-from diagnostics import log_text
+from diagnostics import PANEL_LOG, log_text
 from runtime import SingleWorker
 from tools.registry import ArgumentError, ToolResult, decode_json
 
@@ -211,5 +211,5 @@ class HomeAssistantTransport:
         log("Turno %s: HA POST resultado request=%s modo=%s enviado=%s estado=%s motivo=%s http=%s duracao_ms=%d",
             session.turn_id, request_id, mode, attempt["sent"], outcome.status, outcome.code,
             session.hass_http_status if session.hass_http_status is not None else "none",
-            int((time.monotonic() - started) * 1000))
+            int((time.monotonic() - started) * 1000), extra=PANEL_LOG)
         return outcome

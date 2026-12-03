@@ -13,6 +13,7 @@ from array import array
 from uuid import uuid4
 
 from config import settings, esp_settings
+from diagnostics import PANEL_LOG
 from runtime import CapacityBusy
 from tools.registry import ArgumentError, decode_json
 from voice_opening import voice_opening
@@ -340,7 +341,7 @@ class ESPConnection:
             self.session.check()
             logger.info("Sessao %s turno %s: STT %d ms, audio %d bytes",
                         self.session.session_id, self.session.turn_id,
-                        int((time.monotonic() - started) * 1000), len(audio))
+                        int((time.monotonic() - started) * 1000), len(audio), extra=PANEL_LOG)
             if not text:
                 logger.info("Sessao %s turno %s: transcricao vazia; retomando escuta",
                             self.session.session_id, self.session.turn_id)
@@ -447,7 +448,7 @@ class ESPConnection:
         except Exception as error:
             code = str(error) if isinstance(error, ESPProtocolError) else "session_failed"
             result = "cancelled" if code == "cancelled" else "error"
-            logger.warning("Sessão %s encerrada: %s", self.session.session_id, code)
+            logger.warning("Sessão %s encerrada: %s", self.session.session_id, code, extra=PANEL_LOG)
         finally:
             self.session.cancelled = True
             for task in (self.reader, self.runner):

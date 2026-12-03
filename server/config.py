@@ -53,9 +53,21 @@ def whisper_options():
             "compute_type": os.getenv("WHISPER_COMPUTE_TYPE", "int8")}
 
 
+def asr_backend():
+    return os.getenv("ASR_BACKEND", "whisper").strip().lower()
+
+
+def parakeet_model():
+    return os.getenv("PARAKEET_MODEL", "alefiury/parakeet-tdt-v3-ptBR-30s-onnx").strip()
+
+
+def tts_selection():
+    return os.getenv("TTS_BACKEND", "piper"), os.getenv("PIPER_MODEL", "pt_PT-tugao-medium")
+
+
 def tts_options():
-    return {"backend": os.getenv("TTS_BACKEND", "piper"),
-            "model_name": os.getenv("PIPER_MODEL", "pt_PT-tugao-medium"),
+    backend, model = tts_selection()
+    return {"backend": backend, "model_name": model,
             "models_dir": str(PROJECT_ROOT / "models"),
             "length_scale": number("PIPER_LENGTH_SCALE", 1, 10),
             "volume": number("PIPER_VOLUME", 1, 10, 0),

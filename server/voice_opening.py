@@ -5,6 +5,7 @@ import re
 import unicodedata
 
 from config import settings
+from diagnostics import PANEL_LOG
 
 logger = logging.getLogger(__name__)
 
@@ -82,8 +83,9 @@ def voice_opening(text, session):
     try:
         result = opening_intent(text)
     except Exception:
-        logger.warning("Sessão %s: filtro inicial indisponível; seguindo fluxo normal.", session.session_id)
+        logger.warning("Sessão %s: filtro inicial indisponível; seguindo fluxo normal.",
+                       session.session_id, extra=PANEL_LOG)
         return "accept"
     if result != "accept":
-        logger.info("Sessão %s: triagem da abertura=%s", session.session_id, result)
+        logger.info("Sessão %s: triagem da abertura=%s", session.session_id, result, extra=PANEL_LOG)
     return result
