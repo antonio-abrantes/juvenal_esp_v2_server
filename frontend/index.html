@@ -26,6 +26,9 @@
       <a href="/automacoes" data-route>
         <span class="nav-icon" aria-hidden="true">⚡</span> Automações
       </a>
+      <a href="/personalidade" data-route>
+        <span class="nav-icon" aria-hidden="true">✨</span> Personalidade
+      </a>
       <a href="/configuracoes" data-route>
         <span class="nav-icon" aria-hidden="true">⚙️</span> Configurações
       </a>
@@ -134,6 +137,75 @@
           </form>
         </section>
       </section>
+      <section id="personality-view" class="view" aria-labelledby="personality-title" hidden>
+        <div class="page-header">
+          <h1 id="personality-title" tabindex="-1">Personalidade</h1>
+          <button id="profile-reload" type="button">Recarregar</button>
+        </div>
+        <p id="profile-feedback" class="muted operation-feedback" role="status"></p>
+
+        <section class="card" aria-labelledby="persona-title">
+          <div class="card-header">
+            <h2 id="persona-title">Jeito de conversar</h2>
+            <p id="persona-source" class="muted"></p>
+          </div>
+          <p class="muted">Ajustes valem a partir da próxima fala. Campos vazios seguem o prompt base.</p>
+          <form id="persona-form" class="profile-form">
+            <fieldset id="persona-fields" disabled>
+              <label for="persona-tone">Tom
+                <input id="persona-tone" maxlength="120" placeholder="Calmo, direto e bem-humorado">
+              </label>
+              <label for="persona-behavior">Comportamento
+                <textarea id="persona-behavior" rows="3" maxlength="1000"
+                          placeholder="Explique primeiro o essencial e tire dúvidas com perguntas curtas."></textarea>
+              </label>
+              <label for="persona-preferences">Preferências de resposta
+                <textarea id="persona-preferences" rows="3" maxlength="600"
+                          placeholder="Use um exemplo prático quando explicar um conceito."></textarea>
+              </label>
+              <div class="profile-actions">
+                <button class="primary" type="submit">Salvar personalidade</button>
+                <button id="persona-restore" type="button">Restaurar padrão</button>
+              </div>
+            </fieldset>
+          </form>
+          <p id="persona-feedback" class="muted operation-feedback" role="status"></p>
+        </section>
+
+        <section class="card" aria-labelledby="knowledge-title">
+          <div class="card-header">
+            <h2 id="knowledge-title">Conhecimento cadastrado</h2>
+            <button id="fact-new" type="button" disabled>Novo fato</button>
+          </div>
+          <p class="muted">Ajustes de personalidade e fatos selecionados podem ser enviados ao provedor de IA ativo.</p>
+          <label class="profile-search" for="fact-search">Buscar por chave, detalhe ou tag
+            <input id="fact-search" type="search" maxlength="120" disabled>
+          </label>
+          <p id="fact-results" class="muted" role="status"></p>
+          <ul id="fact-list" class="fact-list" aria-label="Fatos cadastrados"></ul>
+          <form id="fact-form" class="profile-form" hidden>
+            <fieldset id="fact-fields" disabled>
+              <legend id="fact-form-title">Novo fato</legend>
+              <label for="fact-key">Chave
+                <input id="fact-key" maxlength="80" placeholder="Hobby favorito" required>
+              </label>
+              <label for="fact-detail">Detalhe
+                <textarea id="fact-detail" rows="3" maxlength="400" placeholder="Gosto de cuidar de plantas." required></textarea>
+              </label>
+              <label for="fact-tags">Tags separadas por vírgula
+                <input id="fact-tags" maxlength="210" placeholder="hobby, plantas, jardinagem">
+              </label>
+              <label><input id="fact-enabled" type="checkbox" checked> Disponível para a conversa</label>
+              <div class="profile-actions">
+                <button class="primary" type="submit">Salvar fato</button>
+                <button id="fact-cancel" type="button">Cancelar</button>
+              </div>
+            </fieldset>
+          </form>
+          <p id="fact-feedback" class="muted operation-feedback" role="status"></p>
+        </section>
+      </section>
+
       <section id="diagnostic-view" class="view" aria-labelledby="diagnostic-title" hidden>
         <div class="page-header">
           <h1 id="diagnostic-title" tabindex="-1">Diagnóstico</h1>
@@ -258,5 +330,6 @@
   <script src="/static/panel-events.js"></script>
   <script src="/static/locale.js"></script>
   <script src="/static/panel-operations.js"></script>
+  <script src="/static/conversation-profile.js"></script>
 </body>
 </html>

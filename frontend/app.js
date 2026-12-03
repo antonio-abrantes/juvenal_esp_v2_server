@@ -19,6 +19,7 @@ const automationView = document.getElementById("automation-view");
 const routes = {
   "/": liveView,
   "/automacoes": automationView,
+  "/personalidade": document.getElementById("personality-view"),
   "/diagnostico": document.getElementById("diagnostic-view"),
   "/configuracoes": document.getElementById("settings-view"),
 };

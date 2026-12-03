@@ -58,6 +58,8 @@ SYSTEM_PROMPT_PATH aponta por padrão para configs/system_prompt.md. O classific
 
 ### Personalizar a persona
 
+Use **Personalidade** no painel para ajustar tom, comportamento e preferências e cadastrar fatos para a conversa. Veja os campos e exemplos no [guia de personalidade e conhecimento](personalidade-e-conhecimento.md).
+
 O padrão atual prioriza respostas faladas de uma a três frases, buscando até 60 palavras e com orientação de não ultrapassar 80. Pedidos deliberados de textos muito longos recebem uma recusa breve baseada nas diretrizes e, quando útil, um resumo. Ajuste essas orientações nas seções Brevidade obrigatória e Entender a fala mesmo com transcrição imperfeita do prompt pessoal.
 
 Para erros de STT, a persona usa contexto/fonética, corrige mentalmente quando o sentido é claro e faz uma pergunta curta quando falta um detalhe. Não repete a transcrição defeituosa como resposta nem inventa dispositivo/ação/negação/valor. Comandos residenciais claros continuam diretos; dúvida que possa mudar a ação exige esclarecimento antes da ferramenta. Isso é uma orientação do modelo, sem corte artificial da resposta, troca do Whisper ou garantia de recuperação de áudio perdido. O speech recebido do Home Assistant continua autoritativo, sem reescrita por outro LLM.

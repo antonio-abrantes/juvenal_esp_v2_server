@@ -16,6 +16,8 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from conversation import ConversationEngine
+from conversation_profile import ConversationProfiles
+from conversation_profile_api import create_profile_router
 from automation_catalog import CatalogStore
 from catalog_api import create_catalog_router
 from legacy_esp import serve_legacy_esp
@@ -49,6 +51,7 @@ agent_state = "idle"
 resume_task = None
 catalog = CatalogStore(settings.data_dir)
 locales = LocalePreferences(settings.data_dir)
+profiles = ConversationProfiles(settings.data_dir)
 panel_diagnostics = PanelDiagnostics(settings.data_dir)
 esp_transport = None
 events_api = EventsAPI(settings.data_dir, events_settings)
@@ -241,6 +244,7 @@ async def on_wake_word_detected():
 async def server_lifespan():
     global engine, transcriber, wake_detector, esp_transport
     await asyncio.to_thread(locales.load)
+    await asyncio.to_thread(profiles.load)
     output = ResponseOutput()
     llm = LLMClient()
     if settings.legacy_endpoint:
@@ -273,7 +277,7 @@ async def server_lifespan():
                            extra={"panel_diagnostic": "STT indisponível. Confira o backend, modelo e dependências."})
     tools = ToolsCoordinator(catalog, llm.provider, lambda: locales.current)
     engine = ConversationEngine(llm, output, broadcast, set_state, transcriber,
-                                tools=tools, locale_preferences=locales)
+                                tools=tools, locale_preferences=locales, conversation_profiles=profiles)
     esp_transport = ESPTransport(engine, transcriber, admit, return_to_idle)
     capability = await tools.capability()
     logger.info("Consultas internet: %s", capability["internet"])
@@ -373,6 +377,8 @@ app.include_router(create_catalog_router(
     catalog, panel_authenticated, lambda: engine.tools if engine else None))
 app.include_router(create_locale_router(
     locales, panel_authenticated, lambda: bool(settings.panel_username)))
+app.include_router(create_profile_router(
+    profiles, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(create_operations_router(
     panel_diagnostics, read_panel_settings, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(events_api.router())
@@ -385,6 +391,7 @@ app.mount("/static", StaticFiles(directory=str(frontend_dir)), name="static")
 
 @app.get("/")
 @app.get("/automacoes")
+@app.get("/personalidade")
 @app.get("/configuracoes")
 @app.get("/diagnostico")
 async def serve_index(request: Request):
