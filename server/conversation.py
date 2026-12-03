@@ -10,8 +10,9 @@ from uuid import uuid4
 
 from config import settings, tool_settings
 from diagnostics import log_text
-from dismissal_checker import _is_dismissal_candidate, confirm_dismissal_with_llm
+from dismissal_checker import is_dismissal
 from llm_client import LLMError
+from locale_preferences import ServerLocale
 from runtime import CapacityBusy
 from tools.registry import ToolCall, ToolResult
 
@@ -44,6 +45,7 @@ class ConversationContext:
 class Interaction:
     origin: str
     context: ConversationContext
+    locale: ServerLocale
     identity: str = ""
     session_id: str = field(default_factory=lambda: uuid4().hex)
     turn_id: str = field(default_factory=lambda: uuid4().hex)
@@ -77,11 +79,12 @@ class TurnResult:
 
 
 class ConversationEngine:
-    def __init__(self, llm, output, emit, set_state, transcriber=None, tools=None):
+    def __init__(self, llm, output, emit, set_state, transcriber=None, tools=None, *, locale_preferences):
         self.llm, self.output = llm, output
         self.emit, self.set_state = emit, set_state
         self.transcriber = transcriber
         self.tools = tools
+        self.locale_preferences = locale_preferences
         self.contexts = OrderedDict()
         self.active = None
         self.closing = False
@@ -96,7 +99,8 @@ class ConversationEngine:
         if self.closing or self.active is not None or self.workers_busy:
             raise CapacityBusy("busy")
         if origin in {"notification", "event_action"}:
-            self.active = Interaction(origin, ConversationContext(), identity=identity)
+            self.active = Interaction(origin, ConversationContext(), self.locale_preferences.current,
+                                      identity=identity)
             return self.active
         now = time.monotonic()
         for key in list(self.contexts):
@@ -109,7 +113,7 @@ class ConversationEngine:
         context = self.contexts[identity]
         context.updated = now
         self.contexts.move_to_end(identity)
-        self.active = Interaction(origin, context, identity=identity)
+        self.active = Interaction(origin, context, self.locale_preferences.current, identity=identity)
         return self.active
 
     def clear(self, identity):
@@ -176,12 +180,10 @@ class ConversationEngine:
             logger.info("Turno %s: %s: %s", session.turn_id, label,
                         log_text(text, settings.text_bytes))
         await self.event(session, "user_message", text=text)
+        if classify_dismissal and is_dismissal(text):
+            session.context.pending_action = None
+            return TurnResult("complete", dismissal=True)
         await self.set_state("processing")
-        dismissal = False
-        if classify_dismissal and session.context.pending_action is None and _is_dismissal_candidate(text):
-            dismissal = await asyncio.wait_for(
-                confirm_dismissal_with_llm(text, self.llm), min(15, session.remaining))
-            session.check()
         await self.event(session, "assistant_start")
         response = ""
         trace = [{"role": "user", "content": text}]
@@ -229,7 +231,7 @@ class ConversationEngine:
         await self.event(session, "delivery_result", status=delivery.status, mode=delivery.mode,
                          error=delivery.error, http_status=delivery.http_status)
         self._log_delivery(session, delivery, int((time.monotonic() - delivery_started) * 1000))
-        return TurnResult("complete" if delivery.ok else "delivery_failed", response, dismissal)
+        return TurnResult("complete" if delivery.ok else "delivery_failed", response)
 
     @staticmethod
     def _preserve_interrupted_trace(session, trace):
@@ -288,6 +290,11 @@ class ConversationEngine:
         call_count = 0
         call_ids = set()
         confirmed = []
+        local_now = session.locale.now()
+        timezone_name = session.locale.timezone or local_now.tzname()
+        clock = (f"\nRelógio do servidor neste turno: {local_now.isoformat(timespec='seconds')} "
+                 f"({timezone_name}). Use esse relógio para hora e data locais. "
+                 "Se o usuário indicar outro lugar ou fuso, não trate o horário local como o dele.")
         for round_index in range(tool_settings.max_rounds + 1):
             session.check()
             schemas, instructions, revision = (await self.tools.offer(session) if self.tools
@@ -299,7 +306,7 @@ class ConversationEngine:
             reply, response = {}, ""
             stream = self.llm.chat(text, timeout=session.remaining,
                 messages=[*session.context.history, *trace], tool_schemas=schemas,
-                instructions=instructions, reply=reply)
+                instructions=instructions + clock, reply=reply, local_now=local_now)
             try:
                 async for token in stream:
                     session.check()

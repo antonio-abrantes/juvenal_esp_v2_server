@@ -26,6 +26,9 @@
       <a href="/automacoes" data-route>
         <span class="nav-icon" aria-hidden="true">⚡</span> Automações
       </a>
+      <a href="/configuracoes" data-route>
+        <span class="nav-icon" aria-hidden="true">⚙️</span> Configurações
+      </a>
     </nav>
 
     <main class="workspace">
@@ -128,11 +131,55 @@
           </form>
         </section>
       </section>
+      <section id="settings-view" class="view" aria-labelledby="settings-title" hidden>
+        <div class="page-header">
+          <h1 id="settings-title" tabindex="-1">Configurações</h1>
+        </div>
+        <section class="card" aria-labelledby="locale-form-title">
+          <h2 id="locale-form-title">Localização e fuso</h2>
+          <p class="muted">A cidade é usada em consultas sem destino explícito. Ajustes valem para novas conversas.</p>
+          <p class="muted">Horário do servidor</p>
+          <p class="locale-clock" id="locale-clock">—</p>
+          <p class="muted" id="locale-source"></p>
+          <form id="locale-form" class="locale-form">
+            <fieldset id="locale-fields" disabled>
+              <label for="locale-city">Cidade
+                <input id="locale-city" maxlength="64" placeholder="Sousa">
+              </label>
+              <label for="locale-region">Estado ou UF
+                <input id="locale-region" maxlength="40" placeholder="PB">
+              </label>
+              <label for="locale-country">País ou sigla
+                <input id="locale-country" maxlength="40" placeholder="BR">
+              </label>
+              <label for="locale-timezone">Fuso horário IANA
+                <input id="locale-timezone" maxlength="80" list="timezone-examples" spellcheck="false"
+                       placeholder="America/Sao_Paulo" aria-describedby="timezone-help">
+              </label>
+              <datalist id="timezone-examples">
+                <option value="America/Sao_Paulo"></option>
+                <option value="America/Recife"></option>
+                <option value="America/Manaus"></option>
+                <option value="America/Rio_Branco"></option>
+                <option value="Europe/Lisbon"></option>
+                <option value="UTC"></option>
+              </datalist>
+              <p id="timezone-help" class="muted">Deixe o fuso em branco para usar o relógio do sistema.</p>
+              <div class="locale-actions">
+                <button class="primary" type="submit">Salvar preferências</button>
+                <button id="locale-restore" type="button">Restaurar padrão</button>
+              </div>
+            </fieldset>
+            <p id="locale-feedback" role="status"></p>
+          </form>
+        </section>
+      </section>
     </main>
   </div>
 
   <script src="/static/app.js"></script>
   <script src="/static/catalog.js"></script>
   <script src="/static/panel-events.js"></script>
+  <script src="/static/locale.js"></script>
 </body>
 </html>

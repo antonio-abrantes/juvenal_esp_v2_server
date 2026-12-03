@@ -15,6 +15,7 @@ from uuid import uuid4
 from config import settings, esp_settings
 from runtime import CapacityBusy
 from tools.registry import ArgumentError, decode_json
+from voice_opening import voice_opening
 
 logger = logging.getLogger(__name__)
 FORMAT = {"sample_rate": 16000, "channels": 1, "sample_format": "s16le"}
@@ -57,6 +58,7 @@ class ESPConnection:
         self.listen_ready = self.speech_started = self.speech_reported = False
         self.input_stopping = False
         self.idle_deadline = self.capture_deadline = self.speech_start_bytes = None
+        self.opening_deadline = None
         self.output_active = self.output_end_sent = False
         self.sent_bytes = self.consumed_bytes = 0
         self.credit = asyncio.Event()
@@ -133,9 +135,14 @@ class ESPConnection:
                     raise ESPProtocolError("invalid_input_ready")
                 self.listen_ready = True
                 self.idle_deadline = time.monotonic() + settings.conversation_idle_timeout
+                if settings.voice_opening_filter and self.turns == 0:
+                    if self.opening_deadline is None:
+                        self.opening_deadline = self.idle_deadline
+                    self.idle_deadline = self.opening_deadline
                 self.enqueue("ready", payload)
                 logger.info("Sessao %s turno %s: escuta pronta; inatividade=%.2fs",
-                            self.session.session_id, self.session.turn_id, settings.conversation_idle_timeout)
+                            self.session.session_id, self.session.turn_id,
+                            max(0, self.idle_deadline - time.monotonic()))
             elif event == "input.speech_started":
                 if not self.receiving or not self.listen_ready or self.speech_reported or payload:
                     raise ESPProtocolError("invalid_speech_started")
@@ -298,11 +305,13 @@ class ESPConnection:
                     next_log = time.monotonic() + 2
 
     async def run(self):
-        turns = 0
         await self.manager.engine.event(self.session, "wake_word")
         await self.manager.engine.event(self.session, "conversation_start")
         while True:
             self.session.check()
+            opening = settings.voice_opening_filter and self.turns == 0
+            if opening and self.opening_deadline is not None and time.monotonic() >= self.opening_deadline:
+                return "inactivity"
             self.waiting_input = True
             self.listen_ready = self.speech_started = self.speech_reported = False
             self.input_stopping = False
@@ -315,7 +324,7 @@ class ESPConnection:
             await self.send("session.ready", {**FORMAT,
                 "output_mode": self.manager.engine.output.mode_for(self.session),
                 "vad_start_rms": esp_settings.vad_start_rms,
-                "conversation_events": True, "continuation": turns > 0})
+                "conversation_events": True, "continuation": self.turns > 0})
             audio = await self.capture()
             if audio is None:
                 return "inactivity"
@@ -337,11 +346,17 @@ class ESPConnection:
                             self.session.session_id, self.session.turn_id)
                 self.session.turn_id = uuid4().hex
                 continue
+            if opening:
+                decision = voice_opening(text, self.session)
+                if decision == "wait":
+                    self.session.turn_id = uuid4().hex
+                    continue
+                if decision == "ignore":
+                    return "completed"
             result = await self.manager.engine.process_turn(text, self.session, classify_dismissal=True)
             if result.status != "complete":
                 raise ESPProtocolError("turn_or_delivery_failed")
-            turns += 1
-            self.turns = turns
+            self.turns += 1
             if result.dismissal:
                 return "completed"
             self.session.turn_id = uuid4().hex

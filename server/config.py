@@ -1,5 +1,6 @@
 """Configuração única, carregada antes dos módulos que usam o ambiente."""
 
+import logging
 import math
 import os
 import re
@@ -113,6 +114,7 @@ class Settings:
     delivery_timeout: float
     conversation_timeout: float
     conversation_idle_timeout: float
+    voice_opening_filter: bool
     esp_silence_timeout: float
     idle_enabled: bool
     idle_message: str
@@ -162,6 +164,11 @@ class Settings:
         password = os.getenv("PANEL_PASSWORD", "")
         if bool(username) != bool(password):
             raise ValueError("PANEL_USERNAME e PANEL_PASSWORD devem ser definidos juntos")
+        try:
+            voice_opening_filter = flag("VOICE_OPENING_FILTER_ENABLED", True)
+        except ValueError:
+            voice_opening_filter = False
+            logging.getLogger(__name__).warning("VOICE_OPENING_FILTER_ENABLED inválido; filtro inicial desativado.")
         return cls(
             output_mode=mode, legacy_endpoint=legacy, endpoint_url=url,
             endpoint_format=fmt, endpoint_key=key, endpoint_auth_header=header,
@@ -186,6 +193,7 @@ class Settings:
             delivery_timeout=number("DELIVERY_TIMEOUT_SECONDS", 60, 120),
             conversation_timeout=number("CONVERSATION_TIMEOUT", 15, 120),
             conversation_idle_timeout=number("CONVERSATION_IDLE_TIMEOUT_SECONDS", 10, 3600, .1),
+            voice_opening_filter=voice_opening_filter,
             esp_silence_timeout=number("ESP_SILENCE_TIMEOUT", 1.8, 10),
             idle_enabled=flag("IDLE_MESSAGE_ENABLED", True),
             idle_message=os.getenv("IDLE_MESSAGE", "Estou voltando ao modo de espera. Me chame quando precisar!"),

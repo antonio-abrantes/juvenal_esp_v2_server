@@ -198,8 +198,25 @@ textarea { resize: vertical; }
 #catalog-form fieldset { min-width: 0; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
 .catalog-parameter { display: grid; gap: 8px; padding: 7px 0; }
 
+.locale-clock { font-size: clamp(1.05rem, 2.4vw, 1.45rem); font-variant-numeric: tabular-nums; }
+.locale-form { margin-top: 14px; }
+.locale-form fieldset {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 18px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.locale-form input { margin-top: 4px; }
+.locale-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+#timezone-help { grid-column: 1 / -1; }
+#locale-feedback:not(:empty) { margin-top: 10px; }
+#locale-feedback.error { color: var(--warning); }
+
 @media (max-width: 880px) {
-  .dashboard { grid-template-columns: 172px minmax(0, 1fr); }
+  .dashboard { grid-template-columns: 190px minmax(0, 1fr); }
   .automation-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
@@ -222,6 +239,7 @@ textarea { resize: vertical; }
   .panel-nav.open { display: grid; }
   .view { gap: 12px; }
   .receipt dl { grid-template-columns: 1fr; }
+  .locale-form fieldset { grid-template-columns: 1fr; }
   .tag { min-height: 42px; }
 }
 @media (prefers-reduced-motion: reduce) {

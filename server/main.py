@@ -12,13 +12,15 @@ from uuid import uuid4
 
 from config import PROJECT_ROOT, settings, esp_settings, hass_settings, events_settings, number, tts_options
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from conversation import ConversationEngine
 from automation_catalog import CatalogStore
 from catalog_api import create_catalog_router
 from legacy_esp import serve_legacy_esp
+from locale_api import create_locale_router
+from locale_preferences import LocalePreferences
 from llm_client import LLMClient
 from response_output import ResponseOutput
 from runtime import CapacityBusy
@@ -29,6 +31,7 @@ from events_api import EventsAPI
 from event_actions import EventActions
 from device_control import DeviceControl
 from notification_transport import NotificationTransport
+from voice_opening import voice_opening
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
@@ -42,6 +45,7 @@ tasks = set()
 agent_state = "idle"
 resume_task = None
 catalog = CatalogStore(settings.data_dir)
+locales = LocalePreferences(settings.data_dir)
 esp_transport = None
 events_api = EventsAPI(settings.data_dir, events_settings)
 device_control = DeviceControl(events_api, settings.esp_token)
@@ -135,21 +139,27 @@ events_api.validate_delivery = notifications.validate_delivery
 events_api.action_capability = event_actions.capability
 
 
-async def local_listen(session, initial_prompt):
+async def local_listen(session, initial_prompt, *, opening_deadline=None):
     if transcriber is None or not settings.local_voice_enabled:
         raise RuntimeError("local_voice_unavailable")
     await set_state("listening")
+    wait = min(settings.conversation_timeout, session.remaining)
+    if opening_deadline is not None:
+        wait = min(wait, opening_deadline - asyncio.get_running_loop().time())
+        if wait <= 0:
+            return None
     texts = []
     def partial(text):
-        if not session.cancelled:
+        if opening_deadline is None and not session.cancelled:
             spawn(engine.event(session, "transcript_partial", text=text), "asr-feedback")
     def final(text):
         if not session.cancelled:
             texts.append(text)
-            spawn(engine.event(session, "transcript_final", text=text), "asr-final")
+            if opening_deadline is None:
+                spawn(engine.event(session, "transcript_final", text=text), "asr-final")
     try:
         done = await transcriber.start_session(partial, final, lambda: None,
-            max_wait_for_speech=min(settings.conversation_timeout, session.remaining),
+            max_wait_for_speech=wait,
             initial_prompt=initial_prompt)
         await asyncio.wait_for(done.wait(), min(95, session.remaining))
         if transcriber.last_error:
@@ -160,21 +170,34 @@ async def local_listen(session, initial_prompt):
         await transcriber.stop_session()
 
 
-async def converse(session, listen):
+async def converse(session, listen, *, filter_opening=False):
     turns = 0
     last_text = None
+    opening_deadline = None
     try:
         await engine.event(session, "wake_word")
         await set_state("wake")
         await engine.event(session, "conversation_start")
+        if filter_opening:
+            opening_deadline = asyncio.get_running_loop().time() + settings.conversation_timeout
         while True:
             session.check()
             await set_state("listening")
-            user_text = await listen(session, last_text)
+            opening = filter_opening and turns == 0
+            user_text = (await listen(session, last_text, opening_deadline=opening_deadline)
+                         if opening else await listen(session, last_text))
             if not user_text:
-                if settings.idle_enabled and settings.idle_message:
+                if opening and asyncio.get_running_loop().time() < opening_deadline:
+                    continue
+                if not opening and settings.idle_enabled and settings.idle_message:
                     await engine.announce(settings.idle_message, session)
                 break
+            if opening:
+                decision = voice_opening(user_text, session)
+                if decision == "wait":
+                    continue
+                if decision == "ignore":
+                    break
             turns += 1
             result = await engine.process_turn(user_text, session, classify_dismissal=True)
             if result.status != "complete" or result.dismissal:
@@ -207,12 +230,13 @@ async def on_wake_word_detected():
         session = await admit("local", "local")
     except CapacityBusy:
         return
-    await converse(session, local_listen)
+    await converse(session, local_listen, filter_opening=settings.voice_opening_filter)
 
 
 @asynccontextmanager
 async def lifespan(app):
     global engine, transcriber, wake_detector, esp_transport
+    await asyncio.to_thread(locales.load)
     output = ResponseOutput()
     llm = LLMClient()
     if settings.legacy_endpoint:
@@ -241,8 +265,9 @@ async def lifespan(app):
             logger.warning("STT indisponível (%s): %s; confira ASR_BACKEND, dependências e modelo. "
                            "Sem troca automática de backend; entrada textual continua disponível.",
                            type(error).__name__, log_text(error, limit=1024))
-    tools = ToolsCoordinator(catalog, llm.provider)
-    engine = ConversationEngine(llm, output, broadcast, set_state, transcriber, tools=tools)
+    tools = ToolsCoordinator(catalog, llm.provider, lambda: locales.current)
+    engine = ConversationEngine(llm, output, broadcast, set_state, transcriber,
+                                tools=tools, locale_preferences=locales)
     esp_transport = ESPTransport(engine, transcriber, admit, return_to_idle)
     capability = await tools.capability()
     logger.info("Consultas internet: %s", capability["internet"])
@@ -317,6 +342,8 @@ async def lifespan(app):
 app = FastAPI(title="Juvenal Server", lifespan=lifespan)
 app.include_router(create_catalog_router(
     catalog, panel_authenticated, lambda: engine.tools if engine else None))
+app.include_router(create_locale_router(
+    locales, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(events_api.router())
 app.include_router(events_api.panel_router(
     panel_authenticated, lambda: bool(settings.panel_username), device_control,
@@ -327,10 +354,16 @@ app.mount("/static", StaticFiles(directory=str(frontend_dir)), name="static")
 
 @app.get("/")
 @app.get("/automacoes")
+@app.get("/configuracoes")
 async def serve_index(request: Request):
     if not panel_authenticated(request.headers):
         return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Juvenal"'})
     return FileResponse(frontend_dir / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/localizacao", include_in_schema=False)
+async def redirect_locale_page():
+    return RedirectResponse("/configuracoes")
 
 
 @app.get("/health")

@@ -39,7 +39,6 @@ class InternetSettings:
     currency: bool = True
     search: bool = True
     search_provider: str = "duckduckgo"
-    location: str = ""
     timeout: float = 8
     max_results: int = 3
     cache_seconds: float = 300
@@ -52,13 +51,10 @@ class InternetSettings:
             result = cls(flag("INTERNET_ENABLED"), flag("WEATHER_ENABLED", True),
                 flag("CURRENCY_ENABLED", True), flag("WEB_SEARCH_ENABLED", True),
                 os.getenv("WEB_SEARCH_PROVIDER", "duckduckgo").strip().lower(),
-                os.getenv("WEATHER_DEFAULT_LOCATION", "").strip(),
                 number("INTERNET_TIMEOUT_SECONDS", 8, 30, 1),
                 integer("INTERNET_MAX_RESULTS", 3, 3),
                 number("INTERNET_CACHE_TTL_SECONDS", 300, 3600, 0),
                 flag("INTERNET_LOG_CONTENT", False))
-            if len(result.location) > 120 or any(ord(c) < 32 for c in result.location):
-                raise ValueError()
             return result
         except (ValueError, TypeError):
             return cls(error="internet_configuration_invalid")
@@ -89,9 +85,10 @@ SCHEMAS = {
 class InternetTools:
     names = frozenset(SCHEMAS)
 
-    def __init__(self, provider, trusted):
+    def __init__(self, provider, trusted, get_locale):
         self.config = InternetSettings.load()
         self.provider, self.trusted = provider, trusted
+        self.get_locale = get_locale
         self.worker = SingleWorker()
         self.cache = OrderedDict()
 
@@ -117,21 +114,14 @@ class InternetTools:
                     issue = "search_dependency_missing"
             results[name] = {"available": not bool(issue), "reason": issue or None}
         return {"enabled": c.enabled, "search_provider": c.search_provider, "features": results,
-                "weather_default_configured": bool(c.location),
+                "weather_default_configured": bool(self.get_locale().location),
                 "available": any(x["available"] for x in results.values())}
-
-    def location_context(self):
-        return {"weather_default_location": self.config.location or None,
-                "weather_default_city": self.config.location.split(",", 1)[0].strip() or None}
 
     def register(self, registry):
         for name, (description, schema) in SCHEMAS.items():
             if name == "consultar_clima":
-                description += " Contexto geográfico configurado: " + json.dumps(
-                    self.location_context(), ensure_ascii=False) + "."
-                if self.config.location:
-                    description += (" location é opcional: pergunta de clima/temperatura sem outro destino "
-                        "usa weather_default_location. Não peça cidade ou estado já configurados.")
+                description += (" location é opcional. Se o pedido não indicar outro destino, "
+                                "use a localização padrão da sessão quando configurada.")
             registry.register(ToolDefinition(name, description, schema, self.execute,
                 lambda session, name=name: self.trusted(session) and
                     self.capabilities()["features"][name]["available"], self.config.timeout,
@@ -142,9 +132,11 @@ class InternetTools:
         names = [name for name, item in caps["features"].items() if item["available"] and self.trusted(session)]
         status = "; ".join(name + ": " + ("disponível" if name in names else str(item["reason"] or "identity_not_allowed"))
                            for name, item in caps["features"].items())
-        context = json.dumps(self.location_context(), ensure_ascii=False)
+        locale = session.locale
+        context = json.dumps({"weather_default_location": locale.location or None,
+                              "weather_default_city": locale.city or None}, ensure_ascii=False)
         location_contract = ""
-        if self.config.location:
+        if locale.location:
             location_contract = (
                 "\nContrato de consultar_clima: perguntas como 'qual a temperatura hoje?', "
                 "'qual o clima hoje?', 'vai chover amanhã?' e 'como está o tempo aqui?', "
@@ -153,7 +145,8 @@ class InternetTools:
                 "não pergunte qual cidade/estado. Quando o pedido informar somente "
                 "weather_default_city, o estado/país já configurado resolve os homônimos. "
                 "Outro destino explicitamente informado ou estabelecido no contexto da pergunta "
-                "tem prioridade. Se a consulta falhar, informe a falha em vez de pedir novamente "
+                "tem prioridade. Sempre que souber, use o código ISO de duas letras para o país. "
+                "Se a consulta falhar, informe a falha em vez de pedir novamente "
                 "um local que já está configurado.")
         return names, POLICY + "\nContexto geográfico configurado: " + context + location_contract + "\nDisponibilidade das consultas: " + status
 
@@ -161,7 +154,7 @@ class InternetTools:
         session.internet_evidence = True
         started = time.monotonic()
         try:
-            result = await self.worker.run(self._query, call.name, call.arguments,
+            result = await self.worker.run(self._query, call.name, call.arguments, session.locale,
                 started + min(self.config.timeout, session.remaining),
                 timeout=min(self.config.timeout, session.remaining))
         except TimeoutError:
@@ -179,8 +172,10 @@ class InternetTools:
                         log_text(json.dumps(call.arguments, ensure_ascii=False)), log_text(result.content()))
         return result
 
-    def _query(self, name, args, deadline):
-        key = (name, json.dumps(args, sort_keys=True), date.today().isoformat())
+    def _query(self, name, args, locale, deadline):
+        location = self._weather_location(args.get("location"), locale) if name == "consultar_clima" else ()
+        today = locale.now().date() if name == "consultar_clima" else date.today()
+        key = (name, json.dumps(args, sort_keys=True), today.isoformat(), location)
         now = time.monotonic()
         if key in self.cache:
             expires, data = self.cache.pop(key)
@@ -190,8 +185,10 @@ class InternetTools:
                 data["cached"] = True
                 return ToolResult("success", "internet_data", "Dados consultados; responda com fonte e referência temporal.", data)
         http = QueryHTTP(deadline, self.worker.cancel_event)
-        data = {"consultar_clima": self._weather, "consultar_cambio": self._currency,
-                "pesquisar_internet": self._search}[name](http, args)
+        if name == "consultar_clima":
+            data = self._weather(http, args, location)
+        else:
+            data = {"consultar_cambio": self._currency, "pesquisar_internet": self._search}[name](http, args)
         http.remaining()
         data.update(retrieved_at=datetime.now(timezone.utc).isoformat(), cached=False)
         # Contrato existente: até 4096 bytes JSON, inclusive escapes de caracteres.
@@ -202,23 +199,39 @@ class InternetTools:
         self.cache[key] = time.monotonic() + self.config.cache_seconds, copy.deepcopy(data)
         return ToolResult("success", "internet_data", "Dados consultados; responda brevemente com fonte e data, sem inventar detalhes.", data)
 
-    def _weather(self, http, args):
-        location = args.get("location") or self.config.location
-        if self.config.location and location and "," not in location:
-            def city_key(value):
-                return " ".join("".join(c for c in unicodedata.normalize("NFKD", value.casefold())
-                    if not unicodedata.combining(c)).split())
-            if city_key(location) == city_key(self.config.location.split(",", 1)[0]):
-                location = self.config.location
-        if not location:
+    @staticmethod
+    def _location_key(value):
+        return " ".join("".join(char for char in unicodedata.normalize("NFKD", value.casefold())
+                                if not unicodedata.combining(char)).split())
+
+    def _weather_location(self, requested, locale):
+        location_key = self._location_key
+        if not requested or location_key(requested) in {location_key(locale.city), location_key(locale.location)}:
+            return locale.city, locale.region, locale.country
+        return tuple(([part.strip() for part in requested.split(",", 2)] + ["", ""])[:3])
+
+    def _weather(self, http, args, resolved):
+        city, region, country = resolved
+        if not city:
             raise QueryError("weather_location_required", "Para qual cidade e estado você quer saber o clima?")
-        geo, _ = http.json("https://geocoding-api.open-meteo.com/v1/search", params={
-            "name": location, "count": 5, "language": "pt", "format": "json"})
+        location_key = self._location_key
+        country_code = country.upper() if len(country) == 2 and country.isascii() and country.isalpha() else ""
+        if location_key(country) in {"brasil", "brazil"}:
+            country_code = "BR"
+        qualifier = region or (country if not country_code else "")
+        location = f"{city}, {qualifier}" if qualifier else city
+        parameters = {"name": location, "count": 5, "language": "pt", "format": "json"}
+        if country_code:
+            parameters["countryCode"] = country_code
+        geo, _ = http.json("https://geocoding-api.open-meteo.com/v1/search", params=parameters)
         places = geo.get("results", [])
+        if region and country and not country_code:
+            places = [place for place in places if location_key(place.get("country") or "") == location_key(country)]
         if not places:
             raise QueryError("weather_location_not_found", "Não encontrei essa localização. Informe cidade e estado.")
-        # Homônimos com mesmo nome em regiões diferentes precisam de contexto explícito.
-        if "," not in location and len({(p.get("admin1"), p.get("country_code")) for p in places}) > 1:
+        exact = [place for place in places if location_key(place.get("name") or "") == location_key(city)]
+        places = exact or places
+        if len({(place.get("admin1"), place.get("country_code")) for place in places}) > 1:
             raise QueryError("weather_location_ambiguous", "Encontrei mais de uma cidade. Qual é o estado ou país?")
         place = places[0]
         forecast, url = http.json("https://api.open-meteo.com/v1/forecast", params={

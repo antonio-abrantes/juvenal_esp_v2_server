@@ -16,6 +16,11 @@ const panelNav     = document.getElementById("panel-nav");
 const menuToggle   = document.getElementById("menu-toggle");
 const liveView     = document.getElementById("live-view");
 const automationView = document.getElementById("automation-view");
+const routes = {
+  "/": liveView,
+  "/automacoes": automationView,
+  "/configuracoes": document.getElementById("settings-view"),
+};
 
 const STATE_LABELS = {
   idle:       { text: "Aguardando “Juvenal”", cls: "idle" },
@@ -188,14 +193,13 @@ function setMenu(open) {
 }
 
 function updateRoute(moveFocus = false) {
-  const automation = location.pathname.replace(/\/$/, "") === "/automacoes";
-  liveView.hidden = automation;
-  automationView.hidden = !automation;
-  const view = automation ? automationView : liveView;
+  const path = location.pathname.replace(/\/$/, "") || "/";
+  const view = routes[path] || liveView;
+  for (const page of Object.values(routes)) page.hidden = page !== view;
   const title = view.querySelector("h1");
   document.title = `${title.textContent} · Juvenal`;
   for (const link of panelNav.querySelectorAll("a")) {
-    if (link.pathname === (automation ? "/automacoes" : "/")) link.setAttribute("aria-current", "page");
+    if (routes[link.pathname] === view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   setMenu(false);
@@ -203,7 +207,7 @@ function updateRoute(moveFocus = false) {
     document.querySelector("main").scrollTop = 0;
     title.focus({ preventScroll: true });
   }
-  if (!automation) conversation.scrollTop = conversation.scrollHeight;
+  if (view === liveView) conversation.scrollTop = conversation.scrollHeight;
   document.dispatchEvent(new Event("panel:route"));
 }
 

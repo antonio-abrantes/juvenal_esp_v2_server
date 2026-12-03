@@ -8,9 +8,9 @@ from tools.registry import ToolRegistry
 
 
 class ToolsCoordinator:
-    def __init__(self, catalog, provider):
+    def __init__(self, catalog, provider, get_locale):
         self.hass = AutomationTools(catalog, provider)
-        self.internet = InternetTools(provider, self.hass.trusted_identity)
+        self.internet = InternetTools(provider, self.hass.trusted_identity, get_locale)
         self.registry = ToolRegistry()
         for definition in self.hass.registry.definitions.values():
             self.registry.register(replace(definition, permission=lambda session, original=definition.permission:
