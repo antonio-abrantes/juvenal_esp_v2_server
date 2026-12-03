@@ -29,6 +29,9 @@
       <a href="/personalidade" data-route>
         <span class="nav-icon" aria-hidden="true">✨</span> Personalidade
       </a>
+      <a href="/ias-e-modelos" data-route>
+        <span class="nav-icon" aria-hidden="true">🧠</span> IAs e modelos
+      </a>
       <a href="/configuracoes" data-route>
         <span class="nav-icon" aria-hidden="true">⚙️</span> Configurações
       </a>
@@ -206,6 +209,64 @@
         </section>
       </section>
 
+      <section id="llm-profiles-view" class="view" aria-labelledby="llm-profiles-title" hidden>
+        <div class="page-header">
+          <h1 id="llm-profiles-title" tabindex="-1">IAs e modelos</h1>
+          <button id="llm-profiles-reload" type="button">Recarregar</button>
+        </div>
+        <p id="llm-profiles-feedback" class="muted operation-feedback" role="status"></p>
+
+        <section class="card" aria-labelledby="llm-selection-title">
+          <div class="card-header">
+            <h2 id="llm-selection-title">Provedor de conversa</h2>
+            <button id="llm-restore" type="button" disabled>Restaurar padrão</button>
+          </div>
+          <p id="llm-selection" class="muted"></p>
+          <p id="llm-effective-tools" class="muted"></p>
+          <p id="llm-running" class="muted"></p>
+        </section>
+
+        <section class="card" aria-labelledby="llm-saved-title">
+          <div class="card-header">
+            <h2 id="llm-saved-title">Perfis salvos</h2>
+            <button id="llm-new" type="button" disabled>Novo perfil</button>
+          </div>
+          <p class="muted">Teste a resposta textual antes de ativar. O teste de ferramentas usa uma chamada simulada.</p>
+          <p id="llm-count" class="muted"></p>
+          <ul id="llm-list" class="fact-list"></ul>
+          <form id="llm-profile-form" class="profile-form llm-profile-form" autocomplete="off" hidden>
+            <fieldset id="llm-profile-fields" disabled>
+              <legend id="llm-profile-form-title">Novo perfil</legend>
+              <label for="llm-name">Nome do perfil
+                <input id="llm-name" maxlength="60" required>
+              </label>
+              <label for="llm-provider">Provedor
+                <select id="llm-provider" required></select>
+              </label>
+              <label for="llm-destination">Destino aprovado
+                <select id="llm-destination" required></select>
+              </label>
+              <label id="llm-model-label" for="llm-model">Modelo
+                <input id="llm-model" maxlength="160" spellcheck="false" required>
+              </label>
+              <label for="llm-credential">Credencial
+                <select id="llm-credential" required></select>
+              </label>
+              <label id="llm-key-label" for="llm-key">Chave de API
+                <input id="llm-key" type="password" maxlength="1024" autocomplete="new-password">
+              </label>
+              <p id="llm-key-hint" class="muted"></p>
+              <label id="llm-tools-label"><input id="llm-tools" type="checkbox"> Permitir ferramentas quando a capacidade estiver confirmada</label>
+              <div class="profile-actions">
+                <button class="primary" type="submit">Salvar perfil</button>
+                <button id="llm-cancel" type="button">Cancelar</button>
+              </div>
+            </fieldset>
+          </form>
+          <p id="llm-profile-feedback" class="muted operation-feedback" role="status"></p>
+        </section>
+      </section>
+
       <section id="diagnostic-view" class="view" aria-labelledby="diagnostic-title" hidden>
         <div class="page-header">
           <h1 id="diagnostic-title" tabindex="-1">Diagnóstico</h1>
@@ -331,5 +392,6 @@
   <script src="/static/locale.js"></script>
   <script src="/static/panel-operations.js"></script>
   <script src="/static/conversation-profile.js"></script>
+  <script src="/static/llm-profiles.js"></script>
 </body>
 </html>

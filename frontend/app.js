@@ -20,6 +20,7 @@ const routes = {
   "/": liveView,
   "/automacoes": automationView,
   "/personalidade": document.getElementById("personality-view"),
+  "/ias-e-modelos": document.getElementById("llm-profiles-view"),
   "/diagnostico": document.getElementById("diagnostic-view"),
   "/configuracoes": document.getElementById("settings-view"),
 };

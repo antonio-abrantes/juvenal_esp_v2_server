@@ -134,7 +134,8 @@
     entry.append(node("dt", values[item.key] || item.key));
     if (item.value) entry.append(node("dd", item.value));
     entry.append(node("dd", statuses[item.status] || item.status, `effective-status ${item.status}`),
-      node("dd", item.source === "device" ? "Origem no dispositivo" : "Base do servidor", "muted"));
+      node("dd", { device: "Origem no dispositivo", panel: "Perfil salvo no painel" }[item.source]
+        || "Base do servidor", "muted"));
     if (item.reason && item.status === "unavailable") {
       entry.append(node("dd", reasons[item.reason] || item.reason, "muted"));
     }

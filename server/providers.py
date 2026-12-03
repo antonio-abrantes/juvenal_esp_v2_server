@@ -11,18 +11,19 @@ Providers suportados:
 """
 
 import os
-from dataclasses import dataclass
-from typing import Optional
-from config import settings, tool_settings  # carrega o .env da raiz uma única vez
+from dataclasses import dataclass, field, replace
+from config import tool_settings  # carrega o .env da raiz uma única vez
 
 
-@dataclass
+@dataclass(frozen=True)
 class ProviderConfig:
     name: str
     base_url: str
-    api_key: str
+    api_key: str = field(repr=False)
     model: str
     description: str
+    provider_id: str = ""
+    profile_tools: bool | None = None
 
 
 # ─── Definição dos providers ──────────────────────────────────────────────────
@@ -106,7 +107,7 @@ def get_active_provider() -> ProviderConfig:
                 "Provider 'webhook' requer WEBHOOK_API_KEY definida no .env"
             )
 
-    return provider
+    return replace(provider, provider_id=provider_name)
 
 
 def list_providers() -> None:
@@ -124,13 +125,15 @@ def list_providers() -> None:
 
 
 def tool_calling_capability(provider):
-    active = os.getenv("LLM_PROVIDER", "ollama").strip().lower()
+    active = provider.provider_id or os.getenv("LLM_PROVIDER", "ollama").strip().lower()
     if tool_settings.error:
         return False, tool_settings.error
     if not tool_settings.enabled:
         return False, "tools_disabled"
     if active == "webhook" or tool_settings.adapter != "openai-chat-completions":
         return False, "structured_adapter_unavailable"
+    if provider.profile_tools is not None:
+        return ((True, "") if provider.profile_tools else (False, "profile_tools_unavailable"))
     if (not tool_settings.provider_confirmed or tool_settings.provider != active
             or tool_settings.model != provider.model):
         return False, "provider_model_tools_unconfirmed"

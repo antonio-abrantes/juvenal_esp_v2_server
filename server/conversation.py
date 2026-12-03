@@ -59,6 +59,7 @@ class Interaction:
     hass_external_accepted: bool = False
     hass_http_status: int | None = None
     internet_evidence: bool = False
+    runtime: object = None
 
     @property
     def remaining(self):
@@ -78,50 +79,83 @@ class TurnResult:
     dismissal: bool = False
 
 
+@dataclass(frozen=True)
+class ConversationRuntime:
+    llm: object
+    tools: object
+    scope: str = "base"
+
+    @property
+    def busy(self):
+        return self.llm.busy or bool(self.tools and self.tools.busy)
+
+    def cancel(self):
+        self.llm.cancel()
+        if self.tools:
+            self.tools.cancel()
+
+
 class ConversationEngine:
     def __init__(self, llm, output, emit, set_state, transcriber=None, tools=None, *,
-                 locale_preferences, conversation_profiles=None):
+                 locale_preferences, conversation_profiles=None, llm_profiles=None):
         self.llm, self.output = llm, output
         self.emit, self.set_state = emit, set_state
         self.transcriber = transcriber
         self.tools = tools
         self.locale_preferences = locale_preferences
         self.conversation_profiles = conversation_profiles
+        self.llm_profiles = llm_profiles
+        self.base_runtime = ConversationRuntime(llm, tools)
+        self._last_runtime = self.base_runtime
+        self._context_scope = self.base_runtime.scope
         self.contexts = OrderedDict()
         self.active = None
         self.closing = False
 
     @property
     def workers_busy(self):
-        return (self.llm.busy or self.output.busy or bool(self.tools and self.tools.busy)
-                or bool(self.transcriber and self.transcriber.busy))
+        return self._last_runtime.busy or self.output.busy or bool(self.transcriber and self.transcriber.busy)
+
+    @property
+    def selected_runtime(self):
+        return (self.llm_profiles.runtime if self.llm_profiles else None) or self.base_runtime
 
     def begin(self, origin, identity):
         # Executado sem await: a reserva é indivisível no event loop.
         if self.closing or self.active is not None or self.workers_busy:
             raise CapacityBusy("busy")
         if origin in {"notification", "event_action"}:
+            self._last_runtime = self.base_runtime
             self.active = Interaction(origin, ConversationContext(), self.locale_preferences.current,
-                                      identity=identity)
+                                      identity=identity, runtime=self.base_runtime)
             return self.active
+        runtime = self.selected_runtime
+        if runtime.scope != self._context_scope:
+            for context in self.contexts.values():
+                context.pending_action = None
+            self._context_scope = runtime.scope
+        self._last_runtime = runtime
+        context_key = (runtime.scope, identity)
         now = time.monotonic()
         for key in list(self.contexts):
             if now - self.contexts[key].updated >= settings.context_ttl:
                 del self.contexts[key]
-        if identity not in self.contexts:
+        if context_key not in self.contexts:
             while len(self.contexts) >= settings.max_contexts:
                 self.contexts.popitem(last=False)
-            self.contexts[identity] = ConversationContext()
-        context = self.contexts[identity]
+            self.contexts[context_key] = ConversationContext()
+        context = self.contexts[context_key]
         context.updated = now
-        self.contexts.move_to_end(identity)
-        self.active = Interaction(origin, context, self.locale_preferences.current, identity=identity)
+        self.contexts.move_to_end(context_key)
+        self.active = Interaction(origin, context, self.locale_preferences.current,
+                                  identity=identity, runtime=runtime)
         return self.active
 
     def clear(self, identity):
         if self.active is not None or self.workers_busy:
             raise CapacityBusy("busy")
-        self.contexts.pop(identity, None)
+        for key in [key for key in self.contexts if key[1] == identity]:
+            self.contexts.pop(key)
 
     def release(self, session):
         session.cancelled = True
@@ -130,10 +164,12 @@ class ConversationEngine:
             session.context.pending_action = None
         if self.active is session:
             self.active = None
-        self.llm.cancel()
+        (session.runtime or self.base_runtime).cancel()
         self.output.cancel()
-        if self.tools:
-            self.tools.cancel()
+
+    def cancel(self):
+        self._last_runtime.cancel()
+        self.output.cancel()
 
     async def event(self, session, event, **payload):
         if session.esp_link is not None:
@@ -166,6 +202,7 @@ class ConversationEngine:
 
     async def process_turn(self, text, session, classify_dismissal=False):
         session.check()
+        tools = (session.runtime or self.base_runtime).tools
         text = text.strip()
         if not text or len(text.encode("utf-8")) > settings.text_bytes:
             await self.event(session, "error", code="input_text_limit")
@@ -228,8 +265,8 @@ class ConversationEngine:
             raise
         if not delivery.ok:
             session.context.pending_action = None
-        elif self.tools:
-            self.tools.confirmation_delivered(session)
+        elif tools:
+            tools.confirmation_delivered(session)
         await self.event(session, "delivery_result", status=delivery.status, mode=delivery.mode,
                          error=delivery.error, http_status=delivery.http_status)
         self._log_delivery(session, delivery, int((time.monotonic() - delivery_started) * 1000))
@@ -244,18 +281,19 @@ class ConversationEngine:
         return True
 
     async def _batch(self, calls, session, trace):
+        tools = (session.runtime or self.base_runtime).tools
         trace.append({"role": "assistant", "content": None,
                       "tool_calls": [call.message() for call in calls]})
         results = []
         try:
             for call in calls:
                 session.check()
-                definition = self.tools.registry.definitions.get(call.name)
+                definition = tools.registry.definitions.get(call.name)
                 if results and results[-1].status != "success" and not (definition and definition.read_only):
                     result = ToolResult("denied", "batch_stopped",
                                         "Outra ação desta rodada precisa de atenção; nada foi enviado.")
                 else:
-                    result = await self.tools.registry.execute(call, session)
+                    result = await tools.registry.execute(call, session)
                 results.append(result)
                 trace.append({"role": "tool", "tool_call_id": call.call_id,
                               "content": result.content()})
@@ -272,13 +310,15 @@ class ConversationEngine:
         return results
 
     async def _generate_response(self, text, session, trace):
+        runtime = session.runtime or self.base_runtime
+        tools = runtime.tools
         session.internet_evidence = False
-        if self.tools and session.context.pending_action is not None:
+        if tools and session.context.pending_action is not None:
             pending = session.context.pending_action
             call = ToolCall("confirm_" + uuid4().hex, "home_assistant", pending.arguments)
             trace.append({"role": "assistant", "content": None, "tool_calls": [call.message()]})
             try:
-                result = await self.tools.consume_confirmation(text, session)
+                result = await tools.consume_confirmation(text, session)
             except BaseException:
                 trace.append({"role": "tool", "tool_call_id": call.call_id, "content":
                     ToolResult("unknown", "confirmation_interrupted",
@@ -310,7 +350,7 @@ class ConversationEngine:
                 model_text = f"Pedido atual:\n{text}\n\nContexto cadastrado (JSON):\n{facts}"
         for round_index in range(tool_settings.max_rounds + 1):
             session.check()
-            schemas, instructions, revision = (await self.tools.offer(session) if self.tools
+            schemas, instructions, revision = (await tools.offer(session) if tools
                                                else ([], "", ""))
             if round_index >= tool_settings.max_rounds or call_count >= tool_settings.max_calls:
                 schemas = []
@@ -318,7 +358,7 @@ class ConversationEngine:
             session.catalog_revision = revision
             reply, response = {}, ""
             messages = [*session.context.history, {"role": "user", "content": model_text}, *trace[1:]]
-            stream = self.llm.chat(model_text, timeout=session.remaining,
+            stream = runtime.llm.chat(model_text, timeout=session.remaining,
                 messages=messages, tool_schemas=schemas,
                 instructions=style + instructions + clock, reply=reply, local_now=local_now)
             try:
@@ -335,7 +375,7 @@ class ConversationEngine:
                 if schemas:
                     await self.event(session, "assistant_token", token=response)
                 return response
-            if (not self.tools or not schemas or len(calls) + call_count > tool_settings.max_calls
+            if (not tools or not schemas or len(calls) + call_count > tool_settings.max_calls
                     or any(call.call_id in call_ids for call in calls)):
                 raise LLMError("tool_call_limit_or_duplicate")
             call_count += len(calls)
@@ -348,14 +388,14 @@ class ConversationEngine:
                 await self.event(session, "assistant_token", token=response)
                 return response
             for call, result in zip(calls, results):
-                if result.status == "success" and not self.tools.registry.is_read_only(call.name):
+                if result.status == "success" and not tools.registry.is_read_only(call.name):
                     label = call.arguments.get("automation_id", call.name)
                     if not isinstance(label, str) or len(label) > 64:
                         label = call.name
                     if label not in confirmed:
                         confirmed.append(label)
             interrupted = next((item for call, item in zip(calls, results)
-                if item.status != "success" and not self.tools.registry.is_read_only(call.name)), None)
+                if item.status != "success" and not tools.registry.is_read_only(call.name)), None)
             if interrupted:
                 summary = "".join("Execução confirmada para " + label + ". " for label in confirmed)
                 response = summary + interrupted.message

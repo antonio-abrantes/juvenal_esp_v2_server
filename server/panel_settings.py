@@ -28,7 +28,9 @@ def availability(enabled, available):
 
 
 async def effective_settings(engine, transcriber, states):
-    provider = engine.llm.provider if engine else None
+    runtime = engine.selected_runtime if engine else None
+    provider = runtime.llm.provider if runtime else None
+    llm_source = "panel" if runtime and runtime.scope != "base" else "base"
     backend = asr_backend()
     models = {"whisper": whisper_options()["model_size"], "parakeet": parakeet_model()}
     asr_model = models.get(backend, "")
@@ -40,7 +42,7 @@ async def effective_settings(engine, transcriber, states):
     tts_loaded = states["tts"]
     tts_enabled = (settings.output_mode in {"local", "esp32"} or tts_loaded or
                    states["event_tts_enabled"] or states["ha_tts_enabled"])
-    hass = (await engine.tools.hass.capability() if engine else
+    hass = (await runtime.tools.hass.capability() if runtime else
             {"available": False, "reason": "server_starting"})
     events = states["events"]
     event_status = availability(events["enabled"], events["available"])
@@ -51,14 +53,14 @@ async def effective_settings(engine, transcriber, states):
     output_ready = settings.output_mode == "endpoint" or states["output_tts"]
     return [
         setting("llm", " · ".join(filter(None, (provider.name, model_label(provider.model)))) if provider else "",
-                "configured" if provider else "unavailable"),
+                "configured" if provider else "unavailable", source=llm_source),
         setting("asr", " · ".join(filter(None, (asr_name, model_label(asr_model)))),
                 availability(settings.stt_enabled, transcriber is not None)),
         setting("tts", " · ".join(filter(None, (tts_name, model_label(tts_model) if tts_backend == "piper" else ""))),
                 availability(tts_enabled, tts_loaded)),
         setting("output", output_value, availability(True, output_ready)),
         setting("home_assistant", {"api": "API direta", "text_endpoint": "Endpoint de texto"}.get(hass_settings.mode, ""),
-                availability(hass_settings.enabled, hass["available"]), reason=hass["reason"]),
+                availability(hass_settings.enabled, hass["available"]), source=llm_source, reason=hass["reason"]),
         setting("events", "", event_status, reason=events["reason"]),
         setting("event_actions", "", availability(events["enabled"] and states["event_actions_enabled"],
                                                    events["actions_available"]), reason=events["actions_reason"]),

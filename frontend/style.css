@@ -305,6 +305,11 @@ textarea { resize: vertical; }
 .fact-detail { margin-top: 4px; white-space: pre-wrap; }
 .fact-tags { margin-top: 6px; }
 #fact-form { border-top: 1px solid var(--line); padding-top: 14px; }
+.llm-profile-form { border-top: 1px solid var(--line); padding-top: 14px; }
+.llm-profile-form fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.llm-profile-form :is(.profile-actions, #llm-key-hint, #llm-tools-label) { grid-column: 1 / -1; }
+.llm-profile-form #llm-key-hint:empty { display: none; }
+.llm-profile-list-actions { max-width: 265px; justify-content: flex-end; }
 
 @media (max-width: 880px) {
   .dashboard { grid-template-columns: 190px minmax(0, 1fr); }
@@ -337,6 +342,8 @@ textarea { resize: vertical; }
   .diagnostic-logs li { grid-template-columns: 1fr auto; }
   .diagnostic-logs .diagnostic-source { grid-column: 1 / -1; }
   .fact-list li { grid-template-columns: 1fr; }
+  .llm-profile-form fieldset { grid-template-columns: 1fr; }
+  .llm-profile-list-actions { max-width: none; justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) {
   .bars span, .ripple { animation: none; }

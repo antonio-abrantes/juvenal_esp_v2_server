@@ -38,8 +38,8 @@ class LLMError(RuntimeError):
 
 
 class LLMClient:
-    def __init__(self, system_prompt=None, prompt_path=None, max_tokens=300, temperature=0.7):
-        self.provider = get_active_provider()
+    def __init__(self, system_prompt=None, prompt_path=None, max_tokens=300, temperature=0.7, *, provider=None):
+        self.provider = provider if provider is not None else get_active_provider()
         self.worker = SingleWorker()
         self.max_tokens, self.temperature = max_tokens, temperature
         path = prompt_path or settings.prompt_path
@@ -53,14 +53,16 @@ class LLMClient:
             "Interprete erros de transcrição pelo contexto quando a intenção for clara; "
             "se houver dúvida, peça um esclarecimento breve sem repetir a frase defeituosa. "
             "Não execute ações de intenção ambígua. Não invente fatos, identidades ou ações realizadas.")
-        self._is_webhook = self.provider.model == "webhook"
+        self._is_webhook = (self.provider.provider_id == "webhook"
+                            or not self.provider.provider_id and self.provider.model == "webhook")
         self._url = (self.provider.base_url if self._is_webhook else
                      self.provider.base_url.rstrip("/") + "/chat/completions")
         self._headers = {"Content-Type": "application/json"}
-        if self._is_webhook:
-            self._headers["X-API-Key"] = self.provider.api_key
-        else:
-            self._headers["Authorization"] = f"Bearer {self.provider.api_key}"
+        if self.provider.api_key:
+            if self._is_webhook:
+                self._headers["X-API-Key"] = self.provider.api_key
+            else:
+                self._headers["Authorization"] = f"Bearer {self.provider.api_key}"
         logger.info("Provedor conversacional configurado; histórico gerido pelo núcleo")
 
     @property

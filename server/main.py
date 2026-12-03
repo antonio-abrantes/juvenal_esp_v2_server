@@ -15,7 +15,7 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from conversation import ConversationEngine
+from conversation import ConversationEngine, ConversationRuntime
 from conversation_profile import ConversationProfiles
 from conversation_profile_api import create_profile_router
 from automation_catalog import CatalogStore
@@ -24,6 +24,8 @@ from legacy_esp import serve_legacy_esp
 from locale_api import create_locale_router
 from locale_preferences import LocalePreferences
 from llm_client import LLMClient
+from llm_profiles import LLMProfiles
+from llm_profiles_api import create_llm_profiles_router
 from response_output import ResponseOutput
 from runtime import CapacityBusy
 from diagnostics import PANEL_LOG, log_text
@@ -52,6 +54,7 @@ resume_task = None
 catalog = CatalogStore(settings.data_dir)
 locales = LocalePreferences(settings.data_dir)
 profiles = ConversationProfiles(settings.data_dir)
+llm_profiles = LLMProfiles(settings.data_dir)
 panel_diagnostics = PanelDiagnostics(settings.data_dir)
 esp_transport = None
 events_api = EventsAPI(settings.data_dir, events_settings)
@@ -240,6 +243,11 @@ async def on_wake_word_detected():
     await converse(session, local_listen, filter_opening=settings.voice_opening_filter)
 
 
+def build_profile_runtime(provider, scope):
+    return ConversationRuntime(LLMClient(provider=provider),
+                               ToolsCoordinator(catalog, provider, lambda: locales.current), scope)
+
+
 @asynccontextmanager
 async def server_lifespan():
     global engine, transcriber, wake_detector, esp_transport
@@ -247,6 +255,7 @@ async def server_lifespan():
     await asyncio.to_thread(profiles.load)
     output = ResponseOutput()
     llm = LLMClient()
+    await asyncio.to_thread(llm_profiles.load, llm.provider, build_profile_runtime)
     if settings.legacy_endpoint:
         logger.warning("Compatibilidade TTS_HA_WEBHOOK_URL ativa: ESP textual, demais entradas locais. "
                        "Migre explicitamente AUDIO_OUTPUT_MODE; nenhum valor secreto será exibido.")
@@ -277,9 +286,10 @@ async def server_lifespan():
                            extra={"panel_diagnostic": "STT indisponível. Confira o backend, modelo e dependências."})
     tools = ToolsCoordinator(catalog, llm.provider, lambda: locales.current)
     engine = ConversationEngine(llm, output, broadcast, set_state, transcriber,
-                                tools=tools, locale_preferences=locales, conversation_profiles=profiles)
+                                tools=tools, locale_preferences=locales, conversation_profiles=profiles,
+                                llm_profiles=llm_profiles)
     esp_transport = ESPTransport(engine, transcriber, admit, return_to_idle)
-    capability = await tools.capability()
+    capability = await engine.selected_runtime.tools.capability()
     logger.info("Consultas internet: %s", capability["internet"])
     logger.info("Home Assistant: habilitado=%s modo=%s exige_catalogo=%s log_conteudo=%s",
                 hass_settings.enabled, hass_settings.mode, hass_settings.require_catalog,
@@ -312,9 +322,7 @@ async def server_lifespan():
         events_api.closing = True
         if engine.active:
             engine.active.cancelled = True
-        llm.cancel()
-        output.cancel()
-        tools.cancel()
+        engine.cancel()
         await event_actions.close()
         try:
             await asyncio.wait_for(esp_transport.shutdown(), 2)
@@ -372,13 +380,24 @@ async def read_panel_settings():
     })
 
 
+def llm_session_status():
+    session = engine.active if engine else None
+    if not session or session.origin in {"notification", "event_action"}:
+        return {"running": None}
+    provider = session.runtime.llm.provider
+    return {"running": {"provider": provider.name, "model": provider.model,
+                        "uses_selection": session.runtime is engine.selected_runtime}}
+
+
 app = FastAPI(title="Juvenal Server", lifespan=lifespan)
 app.include_router(create_catalog_router(
-    catalog, panel_authenticated, lambda: engine.tools if engine else None))
+    catalog, panel_authenticated, lambda: engine.selected_runtime.tools if engine else None))
 app.include_router(create_locale_router(
     locales, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(create_profile_router(
     profiles, panel_authenticated, lambda: bool(settings.panel_username)))
+app.include_router(create_llm_profiles_router(
+    llm_profiles, panel_authenticated, lambda: bool(settings.panel_username), llm_session_status))
 app.include_router(create_operations_router(
     panel_diagnostics, read_panel_settings, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(events_api.router())
@@ -392,6 +411,7 @@ app.mount("/static", StaticFiles(directory=str(frontend_dir)), name="static")
 @app.get("/")
 @app.get("/automacoes")
 @app.get("/personalidade")
+@app.get("/ias-e-modelos")
 @app.get("/configuracoes")
 @app.get("/diagnostico")
 async def serve_index(request: Request):
@@ -408,7 +428,7 @@ async def redirect_locale_page():
 @app.get("/health")
 async def health():
     output = engine.output if engine else None
-    tool_capability = (await engine.tools.capability() if engine else
+    tool_capability = (await engine.selected_runtime.tools.capability() if engine else
                        {"available": False, "reason": "server_starting", "catalog_valid": False})
     return {"status": "ok" if engine and not engine.closing else "starting",
             "state": agent_state, "llm": engine is not None,
