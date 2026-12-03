@@ -2,9 +2,26 @@
 
 Servidor Python do assistente de voz **Juvenal**, desenvolvido por Antônio Abrantes. Centraliza transcrição, conversa com IA, contexto e entrega da resposta. Pode funcionar como **assistente completo no próprio computador**, com microfone e alto-falantes locais, ou integrar um dispositivo **ESP32-S3**. Home Assistant é opcional em ambos os modos.
 
-Este componente usa repositório próprio: **`juvenal_esp_v2_server`**, associado ao firmware `juvenal_esp_v2`. A pasta local do servidor permanece `juvenal_server`; firmware e servidor têm históricos separados.
+O firmware complementar roda no ESP32-S3 e cuida da palavra de ativação, do microfone, da tela e do alto-falante. [Juvenal ESP32-S3 (`juvenal_esp_v2`)](https://github.com/antonio-abrantes/juvenal_esp_v2)
+
+## Painel do servidor
+
+<table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/ao-vivo.png"><img src="docs/screenshots/ao-vivo.png" width="480" alt="Ao Vivo com conversa, volume, ganho e medidor do microfone do ESP32" /></a><br /><strong>Ao Vivo</strong></td>
+    <td width="50%"><a href="docs/screenshots/automacoes.png"><img src="docs/screenshots/automacoes.png" width="480" alt="Automações com expressões, envio de avisos e catálogo do Home Assistant" /></a><br /><strong>Automações</strong></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/ias-e-modelos.png"><img src="docs/screenshots/ias-e-modelos.png" width="480" alt="IAs e modelos com provedor ativo, perfis salvos e testes de capacidade" /></a><br /><strong>IAs e modelos</strong></td>
+    <td width="50%"><a href="docs/screenshots/memoria.png"><img src="docs/screenshots/memoria.png" width="480" alt="Memória com associações do Home Assistant sugeridas e aprovadas" /></a><br /><strong>Memória</strong></td>
+  </tr>
+</table>
+
+Capturas do painel com dados demonstrativos. Clique em uma imagem para ampliar.
 
 ## Estado do projeto
+
+O painel reúne conversa e áudio ao vivo, automações, personalidade, perfis de IA, memória de ações, configurações e diagnóstico. O volume do ESP32 pode ser ajustado com um firmware que já ofereça a API de volume. O ganho ajustável e a restauração do padrão exigem o firmware atualizado. A compilação, a gravação e a validação na placa dessa revisão de áudio ficam para uma etapa posterior.
 
 **Etapa Home Assistant e persona concluída em 14/11/2026**, por aceite do usuário após informar que a integração passou a funcionar. A entrega inclui dois modos HA, comandos sem cadastro obrigatório, logs de POST e persona breve com interpretação de transcrição imperfeita. O aceite não comprova individualmente todos os modos e cenários de falha; as verificações complementares ficam no [guia HA](docs/home-assistant.md).
 
@@ -174,11 +191,36 @@ Para retornar áudio ao ESP, com a montagem já validada (GPIO15/16/17, USB5V/GN
 
 ## Painel, configuração e privacidade
 
-- `/`: painel de monitoramento; `/ws`: eventos; `/health`: capacidades.
-- O backend aceita entrada textual `send_text`; o painel atual é um monitor, sem formulário de chat.
-- Para controles pela LAN, configure `PANEL_USERNAME` e `PANEL_PASSWORD`. Sem essas credenciais, escrita fica restrita a conexões loopback. Use rede protegida ou HTTPS para credenciais Basic.
-- O prompt ativo padrão é `configs/system_prompt.md`, criado do [exemplo](configs/system_prompt.example.md). Aceita `{{DATA_HORA}}`, `{{DATA}}`, `{{HORA}}` e `{{DIA_SEMANA}}`.
-- Para personalizar Juvenal, edite a Ficha da persona (nome, personalidade, tom, humor e respostas) e os administradores/preferências no arquivo pessoal; salve em UTF-8 e reinicie o Python. Nenhuma atualização do ESP é necessária. Dados familiares ficam apenas no prompt ignorado; o exemplo público usa campos genéricos. Veja [personalização da persona](docs/configuration.md#personalizar-a-persona).
+O servidor atende na porta `8000` por padrão. Configure `PANEL_USERNAME` e `PANEL_PASSWORD` no `.env` para acessar os controles administrativos. O WebSocket do painel fica em `/ws` e aceita entrada textual pelo evento `send_text`. A rota `/health` informa as capacidades disponíveis.
+
+| Tela | Função |
+|---|---|
+| **Ao Vivo** (`/`) | Acompanha a conversa e exibe volume, ganho e nível do microfone do ESP32 durante a captura WebSocket. |
+| **Automações** (`/automacoes`) | Seleciona expressões, envia avisos falados ao ESP32, acompanha a entrega e administra o catálogo do Home Assistant. |
+| **Personalidade** (`/personalidade`) | Edita o estilo da conversa e cadastra fatos de referência, com opção de voltar ao prompt padrão. [Guia de personalidade e conhecimento](docs/personalidade-e-conhecimento.md) |
+| **IAs e modelos** (`/ias-e-modelos`) | Salva perfis de provedor e modelo, verifica resposta textual e suporte a ferramentas e aplica o perfil na próxima sessão. **Restaurar padrão** retoma o provedor configurado no `.env`. |
+| **Memória** (`/memoria`) | Sugere associações após três execuções distintas, confirmadas pela API direta do Home Assistant para a mesma ação e entidade. As associações aprovadas ajudam a interpretar pedidos futuros. |
+| **Configurações** (`/configuracoes`) | Mostra capacidades, valores efetivos e suas origens. Permite ajustar localidade e fuso e definir a retenção dos diagnósticos. |
+| **Diagnóstico** (`/diagnostico`) | Permite filtrar os registros por período, origem, nível e texto. |
+
+### Opções do `.env`
+
+| Variável | Uso |
+|---|---|
+| `PANEL_USERNAME`, `PANEL_PASSWORD` | Credenciais do painel do servidor. |
+| `ESP_AUDIO_DEVICE_IP`, `ESP_AUDIO_USERNAME`, `ESP_AUDIO_PASSWORD` | IPv4 privado do ESP32 e credenciais do painel local da placa. O servidor precisa alcançar o ESP32 na porta `80`. [Guia de áudio do ESP32](docs/esp32-websocket-mic.md#áudio-no-ao-vivo) |
+| `JUVENAL_TIMEZONE`, `WEATHER_DEFAULT_LOCATION` | Fuso IANA e localidade de base, por exemplo `America/Sao_Paulo` e `Sousa, PB, Brasil`. A tela **Configurações** permite sobrescrever esses valores e restaurar o padrão. |
+| `VOICE_OPENING_FILTER_ENABLED` | `true` por padrão. Avalia a primeira fala após a ativação por voz e libera a conversa após um pedido válido. |
+| `CONVERSATION_IDLE_TIMEOUT_SECONDS` | Tempo de espera por nova fala durante a conversa com o ESP32. |
+| `LLM_PROFILES_REQUIRE_HTTPS` | `false` por padrão, com administração por HTTP ou HTTPS. Use `true` para exigir HTTPS nos perfis. |
+| `LLM_PROFILE_ALLOWED_ENDPOINTS` | Acrescenta destinos que podem ser selecionados nos perfis de IA. O `.env.example` mostra a sintaxe. |
+| `EVENTS_ENABLED`, `EVENTS_API_KEY` | Habilitam a fila de eventos que atende avisos e expressões. `EVENTS_ACTIONS_ENABLED` habilita separadamente o recebimento de comandos por webhook. |
+| `DIAGNOSTICS_RETENTION_DAYS` | Retenção inicial dos registros técnicos. O ajuste salvo em **Configurações** tem prioridade. |
+| `JUVENAL_DATA_DIR` | Pasta que armazena preferências, perfis, memória, eventos e diagnósticos. O padrão é `data/`. |
+
+### Arquivos e dados locais
+
+- O prompt base vem de `configs/system_prompt.md`, criado a partir do [exemplo](configs/system_prompt.example.md). Alterações feitas em **Personalidade** ficam no arquivo de perfil dentro de `JUVENAL_DATA_DIR`.
 - `LOG_TRANSCRIPTS=true` exibe texto reconhecido; `AUDIO_TEXT_ENDPOINT_LOG_RESPONSE=true` exibe uma prévia de até 4096 bytes do retorno HTTP. Ambas ficam desabilitadas no exemplo e devem ser habilitadas deliberadamente: os logs podem conter conversa privada.
 - `.env`, prompts pessoais, ambientes virtuais, modelos, gravações, logs, dados e arquivos históricos ficam excluídos pelo `.gitignore`. Somente exemplos revisados devem ser versionados. Não force a inclusão de arquivos ignorados.
 
@@ -203,17 +245,28 @@ HASS_ENABLED liga/desliga o módulo; HASS_API_ENDPOINT, HASS_API_TOKEN e HASS_AG
 
 TOOLS_ENABLED e a configuração estruturada do provedor/modelo precisam estar habilitados. Logs mostram início, HTTP, duração e resultado do POST; HASS_LOG_CONTENT acrescenta conteúdo limitado e sanitizado. Não há reenvio automático de ações com resultado incerto.
 
-O catálogo do botão Automações permanece disponível com HASS_REQUIRE_CATALOG=true. Administrá-lo exige PANEL_USERNAME/PANEL_PASSWORD; data/automacoes.md é privado. Veja [configuração completa, alternância e verificações](docs/home-assistant.md).
+Na tela **Automações**, o catálogo pode ser editado com as credenciais do painel. `HASS_REQUIRE_CATALOG=true` faz a execução exigir uma ação cadastrada e autorizada. O catálogo fica em `JUVENAL_DATA_DIR/automacoes.md`. [Configuração do Home Assistant](docs/home-assistant.md)
 
 A persona personalizável prioriza respostas curtas, recusa textos deliberadamente longos e interpreta erros claros de transcrição pelo contexto. Quando faltar clareza, faz uma pergunta breve. Consulte [personalização](docs/configuration.md#personalizar-a-persona).
 
 ## Consultas à internet
 
-O módulo opcional oferece **clima/temperatura pela Open-Meteo**, **câmbio oficial PTAX pelo Banco Central** e **pesquisa de notícias/eventos pelo DuckDuckGo, via biblioteca Python DDGS**, com fontes, datas, cache curto e resposta pelo destino já configurado. Funciona com HA desativado e usa o mesmo provedor de IA/ASR. Instale `requirements-internet.txt`, ative `INTERNET_ENABLED=true` no `.env` e configure `WEATHER_DEFAULT_LOCATION`. `WEB_SEARCH_PROVIDER=duckduckgo` é o padrão de busca; o módulo inteiro permanece desativado até a configuração.
+O módulo opcional oferece **clima e temperatura pela Open-Meteo**, **câmbio PTAX pelo Banco Central** e **pesquisa de notícias e eventos pelo DuckDuckGo** via biblioteca Python DDGS. O servidor usa o provedor de IA e o destino de resposta que já estiverem configurados.
+
+Instale as dependências de `requirements-internet.txt`, preencha o `.env` do servidor e reinicie o processo.
+
+```dotenv
+INTERNET_ENABLED=true
+WEB_SEARCH_ENABLED=true
+WEB_SEARCH_PROVIDER=duckduckgo
+WEATHER_DEFAULT_LOCATION=Sousa, Paraíba
+```
+
+`INTERNET_ENABLED` ativa o módulo e `WEB_SEARCH_ENABLED` habilita a pesquisa. A localidade é a referência para consultas de clima que chegam sem uma cidade explícita. Use sua cidade ou ajuste o valor em **Configurações → Localização e fuso**.
 
 O painel Python mostra as fontes; o ESP recebe a resposta em voz pelo WS existente. PTAX é referência datada, não preço de negociação ao vivo. **A busca roda no Python: não precisa de container, serviço auxiliar nem chave de API. No Orange Pi, manter execução nativa/systemd e nunca subir containers do Juvenal ou auxiliares.** Implementação entregue, ainda sem validação funcional desta etapa. Veja [configuração, instalação, comandos e verificações manuais](docs/internet.md).
 
-## Próximas entregas e validação
+## Validação em hardware
 
 O ESP principal já forneceu áudio e recebeu respostas em sessões reais; a continuidade também foi informada como funcionando. No ambiente atual, entrada vem do ESP e AUDIO_OUTPUT_MODE=esp32; LOCAL_VOICE_ENABLED=false desliga somente o microfone do computador. ESP_DEVICE_ID/ESP_DEVICE_TOKEN devem corresponder nos dois projetos. Não exponha token em URL. O experimental WAV permanece separado. A etapa Home Assistant/persona foi encerrada por aceite do usuário; os cenários complementares estão separados no [guia dos dois modos](docs/home-assistant.md).
 
