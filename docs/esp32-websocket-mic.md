@@ -38,7 +38,15 @@ O servidor responde session.ready com session_id e turn_id, ambos novos, e paylo
 
 input.end aceita complete, client_vad, server_vad, no_speech ou conversation_idle_timeout. capture_limit e outros motivos forçados abortam; não processar comando cortado. O ESP transmite continuamente por um ring reutilizável na área compartilhada com o diagnóstico WAV. Seu tamanho não é duração máxima de fala; seis segundos limitam somente a gravação WAV manual/legada. O servidor determina o fim normal pelo VAD e mantém ESP_MAX_INPUT_SECONDS (default30s a partir do início da fala) como proteção configurável; silencio aguardando pergunta usa apenas pré-buffer limitado a500ms, sem consumir esse prazo; nunca executar comando cortado ao atingir limite.
 
-VAD usa amostras PCM, não intervalo entre pacotes: três quadros de 20 ms acima do RMS inicial, seguidos de silêncio configurado (1,8 s padrão). Ganho 1,6× e HPF 80 Hz são aplicados uma vez no worker do ESP; MicroWakeWord recebe áudio original. Overflow ou demora em respeitar input.stop terminam com erro.
+VAD usa amostras PCM, não intervalo entre pacotes: três quadros de 20 ms acima do RMS inicial, seguidos de silêncio configurado (1,8 s padrão). O worker do ESP aplica HPF 80 Hz e ganho digital de 1,60× por padrão. O MicroWakeWord recebe áudio original. Overflow ou demora em respeitar input.stop terminam com erro.
+
+### Áudio no Ao Vivo
+
+No `.env` do servidor, informe `ESP_AUDIO_DEVICE_IP` com o IPv4 privado do ESP32 e preencha `ESP_AUDIO_USERNAME` e `ESP_AUDIO_PASSWORD` com as credenciais do painel local da placa. O host do servidor precisa alcançar o ESP32 na porta HTTP 80. A configuração usa também `PANEL_USERNAME` e `PANEL_PASSWORD` para autenticar a operação no painel do Juvenal.
+
+Após reiniciar o servidor, abra **Ao Vivo → Áudio do ESP32**. Use **Aplicar volume** para ajustar de 0 a 100% e **Aplicar ganho** para ajustar a próxima captura WebSocket entre 0,50× e 2,50×. **Restaurar padrão** volta o ganho para 1,60×. O painel local do ESP32 também oferece o ajuste e a restauração. Aguarde a confirmação de gravação no painel antes de desligar ou reiniciar o ESP32. Firmwares com a API de volume anterior continuam oferecendo volume e informam quando o ganho exige atualização.
+
+O medidor usa o RMS do PCM recebido na captura WebSocket, em dBFS, e indica quando amostras atingem o limite do PCM16. Ele funciona com a conexão de voz já aberta e se limpa ao terminar a escuta. O volume do alto-falante tem controle separado desse nível de entrada.
 
 ## Entrega e contexto
 

@@ -44,6 +44,7 @@ function setUIState(state) {
   listenAnim.classList.toggle("hidden", state !== "listening");
 
   if (state !== "listening") partialText.textContent = "";
+  if (state !== "listening") document.dispatchEvent(new Event("esp-input-stop"));
 }
 
 function addMessage(role, text) {
@@ -73,6 +74,7 @@ function connect() {
     connDot.className = "dot disconnected";
     connLabel.textContent = "Reconectando…";
     clearButton.disabled = true;
+    document.dispatchEvent(new Event("esp-input-stop"));
     reconnectTimer = setTimeout(connect, 3000);
   };
 
@@ -97,6 +99,12 @@ function handleEvent(msg) {
 
     case "state_change":
       setUIState(msg.state);
+      break;
+
+    case "esp_input_level":
+      if (!liveView.hidden && statusBadge.classList.contains("listening")) {
+        document.dispatchEvent(new CustomEvent("esp-input-level", { detail: msg }));
+      }
       break;
 
     case "transcript_partial":

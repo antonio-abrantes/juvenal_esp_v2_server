@@ -35,6 +35,7 @@ from panel_diagnostics import PanelDiagnostics
 from panel_operations_api import create_operations_router
 from panel_settings import effective_settings
 from tools.coordinator import ToolsCoordinator
+from esp_audio import ESPAudio, create_esp_audio_router
 from esp_transport import ESPTransport
 from events_api import EventsAPI
 from event_actions import EventActions
@@ -58,6 +59,7 @@ locales = LocalePreferences(settings.data_dir)
 profiles = ConversationProfiles(settings.data_dir)
 llm_profiles = LLMProfiles(settings.data_dir)
 action_memory = ActionMemory(settings.data_dir)
+esp_audio = ESPAudio()
 panel_diagnostics = PanelDiagnostics(settings.data_dir)
 esp_transport = None
 events_api = EventsAPI(settings.data_dir, events_settings)
@@ -78,6 +80,8 @@ def spawn(coroutine, name):
 async def broadcast(event):
     async def send(ws):
         try:
+            if event.get("event") == "esp_input_level" and not can_operate(ws):
+                return
             await asyncio.wait_for(ws.send_json(event), 2)
         except Exception:
             connected_clients.discard(ws)
@@ -405,6 +409,8 @@ app.include_router(create_llm_profiles_router(
     llm_profiles, panel_authenticated, lambda: bool(settings.panel_username), llm_session_status))
 app.include_router(create_action_memory_router(
     action_memory, panel_authenticated, lambda: bool(settings.panel_username)))
+app.include_router(create_esp_audio_router(
+    esp_audio, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(create_operations_router(
     panel_diagnostics, read_panel_settings, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(events_api.router())

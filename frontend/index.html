@@ -49,6 +49,36 @@
           <h1 id="live-title" tabindex="-1">Ao Vivo</h1>
           <div id="status-badge" class="badge idle" role="status">Aguardando “Juvenal”</div>
         </div>
+        <section class="card" aria-labelledby="esp-audio-title">
+          <div class="card-header">
+            <h2 id="esp-audio-title">Áudio do ESP32</h2>
+            <button id="esp-audio-reload" type="button">Atualizar</button>
+          </div>
+          <p id="esp-audio-feedback" class="muted operation-feedback" role="status"></p>
+          <div class="esp-audio-grid">
+            <form id="esp-volume-form" class="esp-audio-control">
+              <label for="esp-volume">Volume <output id="esp-volume-value" for="esp-volume">—</output></label>
+              <input id="esp-volume" type="range" min="0" max="100" disabled />
+              <small id="esp-volume-status" class="muted"></small>
+              <button id="esp-volume-apply" type="submit" disabled>Aplicar volume</button>
+            </form>
+            <form id="esp-gain-form" class="esp-audio-control">
+              <label for="esp-gain">Ganho do microfone <output id="esp-gain-value" for="esp-gain">—</output></label>
+              <input id="esp-gain" type="range" min="50" max="250" disabled />
+              <small id="esp-gain-status" class="muted"></small>
+              <div class="esp-audio-actions">
+                <button id="esp-gain-apply" type="submit" disabled>Aplicar ganho</button>
+                <button id="esp-gain-default" type="button" disabled>Restaurar padrão</button>
+              </div>
+            </form>
+            <div class="esp-audio-control">
+              <label for="esp-input-level">Nível do microfone</label>
+              <progress id="esp-input-level" value="0" max="60"></progress>
+              <small id="esp-input-level-value" class="muted">Aguardando captura do ESP32</small>
+              <small id="esp-input-clipping" class="esp-audio-clipping" hidden>Saturação detectada</small>
+            </div>
+          </div>
+        </section>
         <section class="card live-card" aria-labelledby="conversation-title">
           <div class="card-header">
             <h2 id="conversation-title">Conversa</h2>
@@ -436,6 +466,7 @@
   </div>
 
   <script src="/static/app.js"></script>
+  <script src="/static/esp-audio.js"></script>
   <script src="/static/catalog.js"></script>
   <script src="/static/panel-events.js"></script>
   <script src="/static/locale.js"></script>

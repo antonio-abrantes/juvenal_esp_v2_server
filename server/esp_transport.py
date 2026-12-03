@@ -21,6 +21,7 @@ from voice_opening import voice_opening
 logger = logging.getLogger(__name__)
 FORMAT = {"sample_rate": 16000, "channels": 1, "sample_format": "s16le"}
 PREROLL_BYTES = 16000  # 500 ms; silencio de espera nunca acumula uma fala inteira.
+METER_INTERVAL = 0.2
 
 
 class ESPProtocolError(RuntimeError):
@@ -64,7 +65,7 @@ class ESPConnection:
         self.sent_bytes = self.consumed_bytes = 0
         self.credit = asyncio.Event()
         self.playback_done = asyncio.Event()
-        self.reader = self.runner = None
+        self.reader = self.runner = self.meter_task = None
         self.stopped = False
         self.response = ""
         self.turns = 0
@@ -219,6 +220,7 @@ class ESPConnection:
         speech = stopping = idle_expired = False
         stop_deadline = None
         next_log = time.monotonic() + 2
+        next_meter, meter_rms, meter_clipped = 0.0, 0.0, False
         while True:
             deadline = (stop_deadline if stopping else self.capture_deadline
                         if self.speech_started else self.idle_deadline)
@@ -274,6 +276,14 @@ class ESPConnection:
                 if sys.byteorder != "little":
                     block.byteswap()
                 rms = math.sqrt(sum(sample * sample for sample in block) / 320)
+                meter_rms = max(rms, meter_rms)
+                meter_clipped = meter_clipped or 32767 in block or -32768 in block
+                now = time.monotonic()
+                if now >= next_meter and (self.meter_task is None or self.meter_task.done()):
+                    self.meter_task = asyncio.create_task(self.manager.engine.emit({
+                        "event": "esp_input_level", "rms": round(meter_rms), "clipped": meter_clipped,
+                    }), name="esp-input-meter")
+                    next_meter, meter_rms, meter_clipped = now + METER_INTERVAL, 0.0, False
                 if not speech:
                     preroll.extend(raw)
                     if len(preroll) > PREROLL_BYTES:
@@ -455,6 +465,10 @@ class ESPConnection:
                 if task and not task.done():
                     task.cancel()
             await asyncio.gather(self.reader, self.runner, return_exceptions=True)
+            if self.meter_task is not None:
+                if not self.meter_task.done():
+                    self.meter_task.cancel()
+                await asyncio.gather(self.meter_task, return_exceptions=True)
             try:
                 if code:
                     await self.manager.engine.event(self.session, "error", code=code)
