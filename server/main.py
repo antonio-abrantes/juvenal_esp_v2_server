@@ -15,6 +15,8 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from action_memory import ActionMemory
+from action_memory_api import create_action_memory_router
 from conversation import ConversationEngine, ConversationRuntime
 from conversation_profile import ConversationProfiles
 from conversation_profile_api import create_profile_router
@@ -55,6 +57,7 @@ catalog = CatalogStore(settings.data_dir)
 locales = LocalePreferences(settings.data_dir)
 profiles = ConversationProfiles(settings.data_dir)
 llm_profiles = LLMProfiles(settings.data_dir)
+action_memory = ActionMemory(settings.data_dir)
 panel_diagnostics = PanelDiagnostics(settings.data_dir)
 esp_transport = None
 events_api = EventsAPI(settings.data_dir, events_settings)
@@ -143,7 +146,7 @@ async def return_to_idle():
 
 
 notifications = NotificationTransport(device_control, admit, return_to_idle)
-event_actions = EventActions(events_api, admit, return_to_idle)
+event_actions = EventActions(events_api, admit, return_to_idle, action_memory)
 events_api.delivery_capability = notifications.capability
 events_api.validate_delivery = notifications.validate_delivery
 events_api.action_capability = event_actions.capability
@@ -245,7 +248,7 @@ async def on_wake_word_detected():
 
 def build_profile_runtime(provider, scope):
     return ConversationRuntime(LLMClient(provider=provider),
-                               ToolsCoordinator(catalog, provider, lambda: locales.current), scope)
+                               ToolsCoordinator(catalog, provider, lambda: locales.current, action_memory), scope)
 
 
 @asynccontextmanager
@@ -284,7 +287,7 @@ async def server_lifespan():
                            "Sem troca automática de backend; entrada textual continua disponível.",
                            type(error).__name__, log_text(error, limit=1024),
                            extra={"panel_diagnostic": "STT indisponível. Confira o backend, modelo e dependências."})
-    tools = ToolsCoordinator(catalog, llm.provider, lambda: locales.current)
+    tools = ToolsCoordinator(catalog, llm.provider, lambda: locales.current, action_memory)
     engine = ConversationEngine(llm, output, broadcast, set_state, transcriber,
                                 tools=tools, locale_preferences=locales, conversation_profiles=profiles,
                                 llm_profiles=llm_profiles)
@@ -297,6 +300,7 @@ async def server_lifespan():
     logger.info("Ferramentas: disponíveis=%s motivo=%s",
                 capability["available"], capability["reason"] or "ready")
     try:
+        await action_memory.start()
         if settings.local_voice_enabled and transcriber is not None:
             try:
                 from wake_word import MicroWakeWordDetector
@@ -346,6 +350,7 @@ async def server_lifespan():
             task.cancel()
         if tasks:
             await asyncio.gather(*list(tasks), return_exceptions=True)
+        await action_memory.close()
         if transcriber:
             await transcriber.stop_session()
         for ws in list(connected_clients | device_clients):
@@ -398,6 +403,8 @@ app.include_router(create_profile_router(
     profiles, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(create_llm_profiles_router(
     llm_profiles, panel_authenticated, lambda: bool(settings.panel_username), llm_session_status))
+app.include_router(create_action_memory_router(
+    action_memory, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(create_operations_router(
     panel_diagnostics, read_panel_settings, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(events_api.router())
@@ -412,6 +419,7 @@ app.mount("/static", StaticFiles(directory=str(frontend_dir)), name="static")
 @app.get("/automacoes")
 @app.get("/personalidade")
 @app.get("/ias-e-modelos")
+@app.get("/memoria")
 @app.get("/configuracoes")
 @app.get("/diagnostico")
 async def serve_index(request: Request):

@@ -32,6 +32,9 @@
       <a href="/ias-e-modelos" data-route>
         <span class="nav-icon" aria-hidden="true">🧠</span> IAs e modelos
       </a>
+      <a href="/memoria" data-route>
+        <span class="nav-icon" aria-hidden="true">🗂️</span> Memória
+      </a>
       <a href="/configuracoes" data-route>
         <span class="nav-icon" aria-hidden="true">⚙️</span> Configurações
       </a>
@@ -267,6 +270,52 @@
         </section>
       </section>
 
+      <section id="action-memory-view" class="view" aria-labelledby="action-memory-title" hidden>
+        <div class="page-header">
+          <h1 id="action-memory-title" tabindex="-1">Memória</h1>
+          <button id="action-memory-reload" type="button">Recarregar</button>
+        </div>
+        <p id="action-memory-feedback" class="muted operation-feedback" role="status"></p>
+        <section id="action-memory-editor" class="card" aria-labelledby="action-memory-editor-title" hidden>
+          <h2 id="action-memory-editor-title">Revisar associação</h2>
+          <p id="action-memory-target" class="muted"></p>
+          <form id="action-memory-form" class="profile-form">
+            <fieldset>
+              <label>Nome usado nos pedidos
+                <input id="action-memory-alias" type="text" required />
+              </label>
+              <label>Situação
+                <select id="action-memory-status">
+                  <option value="suggested">Em revisão</option>
+                  <option value="approved">Aprovada</option>
+                  <option value="disabled">Desativada</option>
+                </select>
+              </label>
+              <div class="profile-actions">
+                <button class="primary" type="submit">Salvar associação</button>
+                <button id="action-memory-cancel" type="button">Cancelar</button>
+              </div>
+            </fieldset>
+          </form>
+        </section>
+        <section class="card" aria-labelledby="action-memory-suggested-title">
+          <h2 id="action-memory-suggested-title">Sugestões</h2>
+          <p id="action-memory-learning" class="muted"></p>
+          <p id="action-memory-suggested-empty" class="muted" hidden>Nenhuma sugestão para revisar.</p>
+          <ul id="action-memory-suggested" class="fact-list"></ul>
+        </section>
+        <section class="card" aria-labelledby="action-memory-approved-title">
+          <h2 id="action-memory-approved-title">Aprovadas</h2>
+          <p id="action-memory-approved-empty" class="muted" hidden>Nenhuma associação em uso.</p>
+          <ul id="action-memory-approved" class="fact-list"></ul>
+        </section>
+        <section class="card" aria-labelledby="action-memory-disabled-title">
+          <h2 id="action-memory-disabled-title">Desativadas</h2>
+          <p id="action-memory-disabled-empty" class="muted" hidden>Nenhuma associação desativada.</p>
+          <ul id="action-memory-disabled" class="fact-list"></ul>
+        </section>
+      </section>
+
       <section id="diagnostic-view" class="view" aria-labelledby="diagnostic-title" hidden>
         <div class="page-header">
           <h1 id="diagnostic-title" tabindex="-1">Diagnóstico</h1>
@@ -393,5 +442,6 @@
   <script src="/static/panel-operations.js"></script>
   <script src="/static/conversation-profile.js"></script>
   <script src="/static/llm-profiles.js"></script>
+  <script src="/static/action-memory.js"></script>
 </body>
 </html>

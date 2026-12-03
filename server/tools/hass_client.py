@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import requests
 
+from action_memory import confirmed_action
 from automation_catalog import ACTIONS, CatalogError
 from config import hass_settings, settings
 from diagnostics import PANEL_LOG, log_text
@@ -38,7 +39,7 @@ Mensagem do usuário:
 {command} : EXECUTE"""
 
 
-def conversation_result(body, request_id, http_status):
+def conversation_result(body, request_id, http_status, command, entry, arguments):
     """Fala é autoritativa; HTTP 200 sozinho não significa ação executada."""
     metadata = {"request_id": request_id, "http_status": http_status}
     try:
@@ -64,7 +65,11 @@ def conversation_result(body, request_id, http_status):
             return ToolResult("failed", "hass_partial_failure", speech, metadata)
         if kind == "action_done" and not success:
             return ToolResult("unknown", "hass_action_unconfirmed", speech, metadata)
-        return ToolResult("success", "hass_" + kind, speech, metadata)
+        action = None
+        if kind == "action_done" and document.get("continue_conversation", False) is False:
+            action = confirmed_action(success, command, speech, entry["action"] if entry else None,
+                                      arguments.get("entity_id"))
+        return ToolResult("success", "hass_" + kind, speech, metadata, confirmed_action=action)
     except (ArgumentError, KeyError, TypeError, ValueError):
         return ToolResult("unknown", "hass_invalid_response",
             "Não foi possível validar a resposta do Home Assistant. Não vou repetir a ação.",
@@ -183,7 +188,7 @@ class HomeAssistantTransport:
                         logger.info("Turno %s: HA POST corpo request=%s: %s",
                                     session.turn_id, request_id,
                                     log_text(bytes(body).decode("utf-8", errors="replace")))
-                    return conversation_result(body, request_id, status)
+                    return conversation_result(body, request_id, status, command, entry, arguments)
             except (CatalogError, ArgumentError):
                 return result("denied", "catalog_changed_or_invalid",
                               "A configuração ou as permissões mudaram; o comando não foi enviado.")

@@ -310,6 +310,7 @@ textarea { resize: vertical; }
 .llm-profile-form :is(.profile-actions, #llm-key-hint, #llm-tools-label) { grid-column: 1 / -1; }
 .llm-profile-form #llm-key-hint:empty { display: none; }
 .llm-profile-list-actions { max-width: 265px; justify-content: flex-end; }
+#action-memory-form { margin-top: 12px; }
 
 @media (max-width: 880px) {
   .dashboard { grid-template-columns: 190px minmax(0, 1fr); }

@@ -350,9 +350,11 @@ class ConversationEngine:
                 model_text = f"Pedido atual:\n{text}\n\nContexto cadastrado (JSON):\n{facts}"
         for round_index in range(tool_settings.max_rounds + 1):
             session.check()
-            schemas, instructions, revision = (await tools.offer(session) if tools
+            can_call = round_index < tool_settings.max_rounds and call_count < tool_settings.max_calls
+            action_text = text if can_call else ""
+            schemas, instructions, revision = (await tools.offer(session, action_text) if tools
                                                else ([], "", ""))
-            if round_index >= tool_settings.max_rounds or call_count >= tool_settings.max_calls:
+            if not can_call:
                 schemas = []
                 instructions += "\nLimite de ferramentas atingido. Termine sem pedir novas ações."
             session.catalog_revision = revision

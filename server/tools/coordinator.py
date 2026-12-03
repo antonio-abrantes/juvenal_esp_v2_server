@@ -8,8 +8,8 @@ from tools.registry import ToolRegistry
 
 
 class ToolsCoordinator:
-    def __init__(self, catalog, provider, get_locale):
-        self.hass = AutomationTools(catalog, provider)
+    def __init__(self, catalog, provider, get_locale, action_memory):
+        self.hass = AutomationTools(catalog, provider, action_memory)
         self.internet = InternetTools(provider, self.hass.trusted_identity, get_locale)
         self.registry = ToolRegistry()
         for definition in self.hass.registry.definitions.values():
@@ -41,8 +41,9 @@ class ToolsCoordinator:
                 "reason": None if hass["available"] or internet["available"] else hass["reason"],
                 "home_assistant": hass, "internet": internet}
 
-    async def offer(self, session):
-        schemas, instructions, revision = await self.hass.offer(session)
+    async def offer(self, session, text):
+        schemas, instructions, revision = await self.hass.offer(
+            session, "" if getattr(session, "internet_evidence", False) else text)
         instructions = instructions.replace("Ferramentas indisponíveis:", "Ferramenta Home Assistant indisponível:")
         names, policy = self.internet.offer(session)
         if getattr(session, "internet_evidence", False):

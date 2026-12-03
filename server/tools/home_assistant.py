@@ -43,8 +43,9 @@ class PendingAction:
 
 
 class AutomationTools:
-    def __init__(self, catalog, provider):
+    def __init__(self, catalog, provider, action_memory):
         self.catalog, self.provider = catalog, provider
+        self.action_memory = action_memory
         self.transport = HomeAssistantTransport()
         self.registry = ToolRegistry()
         self.registry.register(ToolDefinition(
@@ -126,7 +127,7 @@ class AutomationTools:
                     "catalog_required": True,
                     "hass_enabled": hass_settings.enabled, "hass_mode": hass_settings.mode}
 
-    async def offer(self, session):
+    async def offer(self, session, text):
         policy = ("Ações físicas só são executadas pelas ferramentas oferecidas pelo backend. "
                   "Nunca afirme ter acionado dispositivos sem resultado success. "
                   "unknown significa resultado incerto, sem repetir. denied/failed não são sucesso. "
@@ -154,6 +155,7 @@ class AutomationTools:
                 ". " + reasons.get(reason, "") +
                 " Responda perguntas normalmente; para pedidos de ação, informe a indisponibilidade."), ""
         if not hass_settings.require_catalog:
+            memory = self.action_memory.context(text) if hass_settings.mode == "api" else ""
             return [self.registry.definitions["home_assistant"].schema()], policy + (
                 "Não é necessário cadastrar ações no Juvenal. A IA do Home Assistant interpreta "
                 "o comando recebido. Encaminhe apenas o pedido residencial do usuário, com contexto "
@@ -161,7 +163,7 @@ class AutomationTools:
                 "Para intenção clara, não peça confirmação adicional. Se erro de transcrição "
                 "deixar dúvida sobre a ação, negação, dispositivo ou valor, esclareça antes "
                 "de chamar a ferramenta; não encaminhe uma interpretação incerta para execução. "
-                "Aguarde o resultado real da ferramenta."), ""
+                "Aguarde o resultado real da ferramenta.") + memory, ""
         try:
             snapshot = await asyncio.to_thread(self.catalog.snapshot)
         except CatalogError:
@@ -184,8 +186,14 @@ class AutomationTools:
         schema = self.registry.definitions["home_assistant"].schema()
         # A seleção visível não autoriza entradas omitidas do prompt por limite de tamanho.
         session.offered_automations = {entry["id"] for entry in entries}
+        memory = self.action_memory.context(text, entries) if hass_settings.mode == "api" else ""
         return [schema], policy + "Catálogo autorizado em JSON:\n" + json.dumps(
-            entries, ensure_ascii=False), snapshot.revision
+            entries, ensure_ascii=False) + memory, snapshot.revision
+
+    async def _execute_and_record(self, prepare, session):
+        result = await self.transport.execute(prepare, session)
+        self.action_memory.record(result, session.turn_id)
+        return result
 
     def _prepare(self, arguments, identity, revision):
         snapshot = self.catalog.snapshot()
@@ -236,7 +244,7 @@ class AutomationTools:
             session.tool_results[fingerprint] = ToolResult(
                 "unknown", "action_interrupted", "A ação foi interrompida; não vou repetir.")
             session.tool_results[physical_key] = session.tool_results[fingerprint]
-            result = await self.transport.execute(lambda: self._prepare(
+            result = await self._execute_and_record(lambda: self._prepare(
                 call.arguments, session.identity, session.catalog_revision), session)
         session.tool_results[fingerprint] = result
         session.tool_results[physical_key] = result
@@ -262,7 +270,7 @@ class AutomationTools:
 
         session.tool_results[fingerprint] = ToolResult(
             "unknown", "action_interrupted", "A ação foi interrompida; não vou repetir.")
-        result = await self.transport.execute(prepare, session)
+        result = await self._execute_and_record(prepare, session)
         session.tool_results[fingerprint] = result
         logger.info("Turno %s: ferramenta=home_assistant estado=%s motivo=%s catalogo=false",
                     session.turn_id, result.status, result.code)
@@ -285,5 +293,5 @@ class AutomationTools:
                               "A proposta anterior foi cancelada. Faça seu novo pedido novamente.")
         if not self.ready()[0] or not self.trusted_identity(session) or self.busy:
             return ToolResult("denied", "confirmation_unavailable", "A ação está indisponível; nada foi reenviado.")
-        return await self.transport.execute(
+        return await self._execute_and_record(
             lambda: self._prepare(pending.arguments, session.identity, pending.revision), session)

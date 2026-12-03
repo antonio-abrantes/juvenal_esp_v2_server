@@ -12,10 +12,11 @@ UNCERTAIN = ("unknown", "event_action_interrupted", "")
 
 
 class EventActions:
-    def __init__(self, events, admit, return_idle):
+    def __init__(self, events, admit, return_idle, action_memory):
         self.events = events
         self.store = events.store
         self.admit, self.return_idle = admit, return_idle
+        self.action_memory = action_memory
         self.engine = self.worker = None
 
     def capability(self):
@@ -56,6 +57,7 @@ class EventActions:
         job_id = job["job_id"]
         session = await self.admit("event_action", "event:external")
         outcome = None
+        result = None
         try:
             if not await self.store.begin_action(job_id):
                 return
@@ -82,14 +84,14 @@ class EventActions:
             try:
                 await self.return_idle()
             finally:
-                if outcome is not None:
-                    await self.record(job_id, outcome)
+                if outcome is not None and await self.record(job_id, outcome):
+                    if outcome[:2] == ("success", "hass_action_done"):
+                        self.action_memory.record(result, job_id, webhook=True)
 
     async def record(self, job_id, outcome):
         while True:
             try:
-                await self.store.finish_action(job_id, *outcome)
-                return
+                return await self.store.finish_action(job_id, *outcome)
             except EventError:
                 if self.events.closing:
                     logger.warning("Evento %s: resultado será recuperado no próximo início", job_id)
