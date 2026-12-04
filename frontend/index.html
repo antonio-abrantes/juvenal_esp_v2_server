@@ -1,86 +1,535 @@
 <!DOCTYPE html>
-<html lang="pt">
+<html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Voice Agent — Juvehnal</title>
+  <title>Ao Vivo · Juvenal</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <div class="container">
-    <header>
-      <div class="logo">🎙️</div>
-      <h1>Voice Agent</h1>
-      <div id="status-badge" class="badge idle">Aguardando "juvehnal"</div>
-    </header>
-
-    <div id="wake-word-anim" class="wake-anim hidden">
-      <div class="ripple"></div>
-      <span>Diga "juvehnal"...</span>
+  <header class="topbar">
+    <button id="menu-toggle" class="menu-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="panel-nav">
+      <span aria-hidden="true">☰</span>
+    </button>
+    <a class="brand" href="/" data-route><span class="brand-mark" aria-hidden="true">J</span> Juvenal</a>
+    <div class="connection" role="status">
+      <span id="connection-dot" class="dot disconnected" aria-hidden="true"></span>
+      <span id="connection-label">Conectando</span>
     </div>
+  </header>
 
-    <div id="listening-anim" class="listen-anim hidden">
-      <div class="bars">
-        <span></span><span></span><span></span><span></span><span></span>
-      </div>
-      <p id="partial-text" class="partial-text"></p>
-    </div>
+  <div class="dashboard">
+    <nav id="panel-nav" class="panel-nav" aria-label="Navegação principal">
+      <a href="/" data-route aria-current="page">
+        <span class="nav-icon" aria-hidden="true">🎙️</span> Ao Vivo
+      </a>
+      <a href="/automacoes" data-route>
+        <span class="nav-icon" aria-hidden="true">⚡</span> Automações
+      </a>
+      <a href="/personalidade" data-route>
+        <span class="nav-icon" aria-hidden="true">✨</span> Personalidade
+      </a>
+      <a href="/ias-e-modelos" data-route>
+        <span class="nav-icon" aria-hidden="true">🧠</span> IAs e modelos
+      </a>
+      <a href="/memoria" data-route>
+        <span class="nav-icon" aria-hidden="true">🗂️</span> Memória
+      </a>
+      <a href="/lembretes" data-route>
+        <span class="nav-icon" aria-hidden="true">🔔</span> Lembretes
+      </a>
+      <a href="/configuracoes" data-route>
+        <span class="nav-icon" aria-hidden="true">⚙️</span> Configurações
+      </a>
+      <a href="/diagnostico" data-route>
+        <span class="nav-icon" aria-hidden="true">🔍</span> Diagnóstico
+      </a>
+    </nav>
 
-    <div class="conversation" id="conversation">
-      <div class="empty-state">
-        <p>💬 Diga <strong>"juvehnal"</strong> para começar</p>
-        <small>O agente está ouvindo em segundo plano</small>
-      </div>
-    </div>
+    <main class="workspace">
+      <section id="live-view" class="view" aria-labelledby="live-title">
+        <div class="page-header">
+          <h1 id="live-title" tabindex="-1">Ao Vivo</h1>
+          <div id="status-badge" class="badge idle" role="status">Aguardando “Juvenal”</div>
+        </div>
+        <section class="card" aria-labelledby="esp-audio-title">
+          <div class="card-header">
+            <h2 id="esp-audio-title">Áudio do ESP32</h2>
+            <button id="esp-audio-reload" type="button">Atualizar</button>
+          </div>
+          <p id="esp-audio-feedback" class="muted operation-feedback" role="status"></p>
+          <div class="esp-audio-grid">
+            <form id="esp-volume-form" class="esp-audio-control">
+              <label for="esp-volume">Volume <output id="esp-volume-value" for="esp-volume">—</output></label>
+              <input id="esp-volume" type="range" min="0" max="100" disabled />
+              <small id="esp-volume-status" class="muted"></small>
+              <button id="esp-volume-apply" type="submit" disabled>Aplicar volume</button>
+            </form>
+            <form id="esp-gain-form" class="esp-audio-control">
+              <label for="esp-gain">Ganho do microfone <output id="esp-gain-value" for="esp-gain">—</output></label>
+              <input id="esp-gain" type="range" min="50" max="250" disabled />
+              <small id="esp-gain-status" class="muted"></small>
+              <div class="esp-audio-actions">
+                <button id="esp-gain-apply" type="submit" disabled>Aplicar ganho</button>
+                <button id="esp-gain-default" type="button" disabled>Restaurar padrão</button>
+              </div>
+            </form>
+            <div class="esp-audio-control">
+              <label for="esp-input-level">Nível do microfone</label>
+              <progress id="esp-input-level" value="0" max="60"></progress>
+              <small id="esp-input-level-value" class="muted">Aguardando captura do ESP32</small>
+              <small id="esp-input-clipping" class="esp-audio-clipping" hidden>Saturação detectada</small>
+            </div>
+          </div>
+        </section>
+        <section class="card live-card" aria-labelledby="conversation-title">
+          <div class="card-header">
+            <h2 id="conversation-title">Conversa</h2>
+            <button id="clear-btn" type="button" disabled>Limpar conversa</button>
+          </div>
+          <div id="wake-word-anim" class="wake-anim hidden" aria-hidden="true">
+            <div class="ripple"></div>
+          </div>
+          <div id="listening-anim" class="listen-anim hidden">
+            <div class="bars" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <p id="partial-text" class="partial-text"></p>
+          </div>
+          <div class="conversation" id="conversation">
+            <div class="empty-state"><p>Diga <strong>“Juvenal”</strong> para começar.</p></div>
+          </div>
+        </section>
+      </section>
 
-    <div class="controls">
-      <button id="clear-btn" onclick="clearHistory()">🗑️ Limpar conversa</button>
-      <button id="catalog-open" type="button">Automações</button>
-      <div id="connection-dot" class="dot disconnected" title="WebSocket"></div>
-    </div>
+      <section id="automation-view" class="view" aria-labelledby="automation-view-title" hidden>
+        <div class="page-header">
+          <h1 id="automation-view-title" tabindex="-1">Automações</h1>
+          <p id="event-availability" class="device-state" role="status">Consultando o ESP32…</p>
+        </div>
+        <div class="automation-grid">
+          <section class="card" aria-labelledby="reaction-title">
+            <h2 id="reaction-title">Expressões</h2>
+            <p class="muted">Escolha uma expressão para o rosto do Juvenal.</p>
+            <div id="expression-tags" class="tags" aria-label="Expressões disponíveis"></div>
+            <button id="send-reaction" type="button" disabled>Mostrar expressão</button>
+          </section>
+          <section class="card" aria-labelledby="speech-title">
+            <h2 id="speech-title">Enviar mensagem</h2>
+            <form id="speech-form">
+              <label for="speech-text">Texto da fala</label>
+              <textarea id="speech-text" rows="4" maxlength="2048" placeholder="O que o Juvenal deve falar?" required></textarea>
+              <label for="speech-expression">Expressão durante a fala</label>
+              <select id="speech-expression">
+                <option value="neutral">Neutro</option>
+              </select>
+              <p id="speech-availability" class="muted"></p>
+              <button id="send-speech" class="primary" type="submit" disabled>Enviar para o Juvenal</button>
+            </form>
+          </section>
+        </div>
+
+        <p id="event-feedback" class="event-feedback" role="status" hidden></p>
+        <section id="event-receipt" class="card receipt" aria-labelledby="event-title" hidden>
+          <h2 id="event-title">Último envio</h2>
+          <dl>
+            <div><dt>Fila</dt><dd id="event-queue"></dd></div>
+            <div><dt>Automação</dt><dd id="event-action"></dd></div>
+            <div><dt>Entrega ao ESP32</dt><dd id="event-delivery"></dd></div>
+          </dl>
+        </section>
+
+        <section id="catalog-section" class="card" aria-labelledby="catalog-title">
+          <h2 id="catalog-title">Catálogo do Home Assistant</h2>
+          <p class="muted">As permissões e confirmações de cada cadastro valem na execução pelo Juvenal.</p>
+          <p id="catalog-status" role="status" aria-live="polite"></p>
+          <div class="catalog-toolbar">
+            <button id="catalog-reload" type="button">Recarregar</button>
+            <button id="catalog-new" type="button" disabled>Nova automação</button>
+          </div>
+          <ul id="catalog-list"></ul>
+          <form id="catalog-form" class="hidden">
+            <label>ID estável <input id="automation-id" required maxlength="64" pattern="[a-z][a-z0-9_-]{0,63}"></label>
+            <label>Título <input id="automation-title" required maxlength="100"></label>
+            <label>Descrição <input id="automation-description" maxlength="400"></label>
+            <label><input id="automation-enabled" type="checkbox"> Habilitada no catálogo</label>
+            <label>Ação <select id="automation-action"></select></label>
+            <fieldset id="automation-parameters"><legend>Parâmetros permitidos</legend></fieldset>
+            <label>Exemplos e sinônimos, um por linha
+              <textarea id="automation-examples" rows="3" maxlength="1280"></textarea>
+            </label>
+            <label>Identidades permitidas, separadas por vírgula
+              <input id="automation-permissions" required value="local, web:operator" maxlength="1024">
+            </label>
+            <small>local: microfone do servidor; web:operator: operador do painel; esp:ID: dispositivo autenticado.</small>
+            <label>Confirmação
+              <select id="automation-confirmation">
+                <option value="always">Exigir confirmação</option>
+                <option value="never">Executar sem confirmação adicional</option>
+              </select>
+            </label>
+            <label>Orientação de resultado <input id="automation-result-hint" maxlength="200"></label>
+            <div class="catalog-toolbar">
+              <button type="submit">Salvar</button>
+              <button id="catalog-cancel" type="button">Cancelar edição</button>
+            </div>
+          </form>
+        </section>
+      </section>
+      <section id="personality-view" class="view" aria-labelledby="personality-title" hidden>
+        <div class="page-header">
+          <h1 id="personality-title" tabindex="-1">Personalidade</h1>
+          <button id="profile-reload" type="button">Recarregar</button>
+        </div>
+        <p id="profile-feedback" class="muted operation-feedback" role="status"></p>
+
+        <section class="card" aria-labelledby="persona-title">
+          <div class="card-header">
+            <h2 id="persona-title">Jeito de conversar</h2>
+            <p id="persona-source" class="muted"></p>
+          </div>
+          <p class="muted">Ajustes valem a partir da próxima fala. Campos vazios seguem o prompt base.</p>
+          <form id="persona-form" class="profile-form">
+            <fieldset id="persona-fields" disabled>
+              <label for="persona-tone">Tom
+                <input id="persona-tone" maxlength="120" placeholder="Calmo, direto e bem-humorado">
+              </label>
+              <label for="persona-behavior">Comportamento
+                <textarea id="persona-behavior" rows="3" maxlength="1000"
+                          placeholder="Explique primeiro o essencial e tire dúvidas com perguntas curtas."></textarea>
+              </label>
+              <label for="persona-preferences">Preferências de resposta
+                <textarea id="persona-preferences" rows="3" maxlength="600"
+                          placeholder="Use um exemplo prático quando explicar um conceito."></textarea>
+              </label>
+              <div class="profile-actions">
+                <button class="primary" type="submit">Salvar personalidade</button>
+                <button id="persona-restore" type="button">Restaurar padrão</button>
+              </div>
+            </fieldset>
+          </form>
+          <p id="persona-feedback" class="muted operation-feedback" role="status"></p>
+        </section>
+
+        <section class="card" aria-labelledby="knowledge-title">
+          <div class="card-header">
+            <h2 id="knowledge-title">Conhecimento cadastrado</h2>
+            <button id="fact-new" type="button" disabled>Novo fato</button>
+          </div>
+          <p class="muted">Ajustes de personalidade e fatos selecionados podem ser enviados ao provedor de IA ativo.</p>
+          <label class="profile-search" for="fact-search">Buscar por chave, detalhe ou tag
+            <input id="fact-search" type="search" maxlength="120" disabled>
+          </label>
+          <p id="fact-results" class="muted" role="status"></p>
+          <ul id="fact-list" class="fact-list" aria-label="Fatos cadastrados"></ul>
+          <form id="fact-form" class="profile-form" hidden>
+            <fieldset id="fact-fields" disabled>
+              <legend id="fact-form-title">Novo fato</legend>
+              <label for="fact-key">Chave
+                <input id="fact-key" maxlength="80" placeholder="Hobby favorito" required>
+              </label>
+              <label for="fact-detail">Detalhe
+                <textarea id="fact-detail" rows="3" maxlength="400" placeholder="Gosto de cuidar de plantas." required></textarea>
+              </label>
+              <label for="fact-tags">Tags separadas por vírgula
+                <input id="fact-tags" maxlength="210" placeholder="hobby, plantas, jardinagem">
+              </label>
+              <label><input id="fact-enabled" type="checkbox" checked> Disponível para a conversa</label>
+              <div class="profile-actions">
+                <button class="primary" type="submit">Salvar fato</button>
+                <button id="fact-cancel" type="button">Cancelar</button>
+              </div>
+            </fieldset>
+          </form>
+          <p id="fact-feedback" class="muted operation-feedback" role="status"></p>
+        </section>
+      </section>
+
+      <section id="llm-profiles-view" class="view" aria-labelledby="llm-profiles-title" hidden>
+        <div class="page-header">
+          <h1 id="llm-profiles-title" tabindex="-1">IAs e modelos</h1>
+          <button id="llm-profiles-reload" type="button">Recarregar</button>
+        </div>
+        <p id="llm-profiles-feedback" class="muted operation-feedback" role="status"></p>
+
+        <section class="card" aria-labelledby="llm-selection-title">
+          <div class="card-header">
+            <h2 id="llm-selection-title">Provedor de conversa</h2>
+            <button id="llm-restore" type="button" disabled>Restaurar padrão</button>
+          </div>
+          <p id="llm-selection" class="muted"></p>
+          <p id="llm-effective-tools" class="muted"></p>
+          <p id="llm-running" class="muted"></p>
+        </section>
+
+        <section class="card" aria-labelledby="llm-saved-title">
+          <div class="card-header">
+            <h2 id="llm-saved-title">Perfis salvos</h2>
+            <button id="llm-new" type="button" disabled>Novo perfil</button>
+          </div>
+          <p class="muted">Teste a resposta textual antes de ativar. O teste de ferramentas usa uma chamada simulada.</p>
+          <p id="llm-count" class="muted"></p>
+          <ul id="llm-list" class="fact-list"></ul>
+          <form id="llm-profile-form" class="profile-form llm-profile-form" autocomplete="off" hidden>
+            <fieldset id="llm-profile-fields" disabled>
+              <legend id="llm-profile-form-title">Novo perfil</legend>
+              <label for="llm-name">Nome do perfil
+                <input id="llm-name" maxlength="60" required>
+              </label>
+              <label for="llm-provider">Provedor
+                <select id="llm-provider" required></select>
+              </label>
+              <label for="llm-destination">Destino aprovado
+                <select id="llm-destination" required></select>
+              </label>
+              <label id="llm-model-label" for="llm-model">Modelo
+                <input id="llm-model" maxlength="160" spellcheck="false" required>
+              </label>
+              <label for="llm-credential">Credencial
+                <select id="llm-credential" required></select>
+              </label>
+              <label id="llm-key-label" for="llm-key">Chave de API
+                <input id="llm-key" type="password" maxlength="1024" autocomplete="new-password">
+              </label>
+              <p id="llm-key-hint" class="muted"></p>
+              <label id="llm-tools-label"><input id="llm-tools" type="checkbox"> Permitir ferramentas quando a capacidade estiver confirmada</label>
+              <div class="profile-actions">
+                <button class="primary" type="submit">Salvar perfil</button>
+                <button id="llm-cancel" type="button">Cancelar</button>
+              </div>
+            </fieldset>
+          </form>
+          <p id="llm-profile-feedback" class="muted operation-feedback" role="status"></p>
+        </section>
+      </section>
+
+      <section id="action-memory-view" class="view" aria-labelledby="action-memory-title" hidden>
+        <div class="page-header">
+          <h1 id="action-memory-title" tabindex="-1">Memória</h1>
+          <button id="action-memory-reload" type="button">Recarregar</button>
+        </div>
+        <p id="action-memory-feedback" class="muted operation-feedback" role="status"></p>
+        <section id="action-memory-editor" class="card" aria-labelledby="action-memory-editor-title" hidden>
+          <h2 id="action-memory-editor-title">Revisar associação</h2>
+          <p id="action-memory-target" class="muted"></p>
+          <form id="action-memory-form" class="profile-form">
+            <fieldset>
+              <label>Nome usado nos pedidos
+                <input id="action-memory-alias" type="text" required />
+              </label>
+              <label>Situação
+                <select id="action-memory-status">
+                  <option value="suggested">Em revisão</option>
+                  <option value="approved">Aprovada</option>
+                  <option value="disabled">Desativada</option>
+                </select>
+              </label>
+              <div class="profile-actions">
+                <button class="primary" type="submit">Salvar associação</button>
+                <button id="action-memory-cancel" type="button">Cancelar</button>
+              </div>
+            </fieldset>
+          </form>
+        </section>
+        <section class="card" aria-labelledby="action-memory-suggested-title">
+          <h2 id="action-memory-suggested-title">Sugestões</h2>
+          <p id="action-memory-learning" class="muted"></p>
+          <p id="action-memory-suggested-empty" class="muted" hidden>Nenhuma sugestão para revisar.</p>
+          <ul id="action-memory-suggested" class="fact-list"></ul>
+        </section>
+        <section class="card" aria-labelledby="action-memory-approved-title">
+          <h2 id="action-memory-approved-title">Aprovadas</h2>
+          <p id="action-memory-approved-empty" class="muted" hidden>Nenhuma associação em uso.</p>
+          <ul id="action-memory-approved" class="fact-list"></ul>
+        </section>
+        <section class="card" aria-labelledby="action-memory-disabled-title">
+          <h2 id="action-memory-disabled-title">Desativadas</h2>
+          <p id="action-memory-disabled-empty" class="muted" hidden>Nenhuma associação desativada.</p>
+          <ul id="action-memory-disabled" class="fact-list"></ul>
+        </section>
+      </section>
+
+      <section id="reminders-view" class="view" aria-labelledby="reminders-title" hidden>
+        <div class="page-header">
+          <h1 id="reminders-title" tabindex="-1">Lembretes</h1>
+          <button id="reminder-reload" type="button">Atualizar</button>
+        </div>
+        <section class="card" aria-labelledby="reminder-form-title">
+          <h2 id="reminder-form-title">Novo lembrete</h2>
+          <form id="reminder-form" class="profile-form">
+            <fieldset id="reminder-fields" disabled>
+              <label>Texto do lembrete <input id="reminder-text" maxlength="240" required></label>
+              <label>Data e hora <input id="reminder-when" type="datetime-local" step="1" required></label>
+              <p id="reminder-timezone" class="muted"></p>
+              <div class="profile-actions">
+                <button type="submit">Salvar</button>
+                <button id="reminder-cancel" type="button" hidden>Cancelar edição</button>
+              </div>
+            </fieldset>
+          </form>
+        </section>
+        <section class="card" aria-labelledby="reminder-list-title">
+          <h2 id="reminder-list-title">Lembretes cadastrados</h2>
+          <p id="reminder-delivery" class="muted" hidden></p>
+          <p id="reminder-feedback" class="muted operation-feedback" role="status"></p>
+          <p id="reminder-empty" class="muted" hidden>Nenhum lembrete cadastrado.</p>
+          <ul id="reminder-list" class="fact-list"></ul>
+        </section>
+      </section>
+
+      <section id="diagnostic-view" class="view" aria-labelledby="diagnostic-title" hidden>
+        <div class="page-header">
+          <h1 id="diagnostic-title" tabindex="-1">Diagnóstico</h1>
+          <a href="/configuracoes" data-route>Configurar retenção</a>
+        </div>
+        <section class="card" aria-labelledby="diagnostic-logs-title">
+          <h2 id="diagnostic-logs-title">Registros do servidor</h2>
+          <form id="diagnostic-filters" class="diagnostic-filters">
+            <label>Período
+              <select name="hours">
+                <option value="0">Todo o período retido</option>
+                <option value="1">Última hora</option>
+                <option value="24">Últimas 24 horas</option>
+                <option value="168">Últimos 7 dias</option>
+                <option value="720">Últimos 30 dias</option>
+              </select>
+            </label>
+            <label>Severidade
+              <select name="level">
+                <option value="">Todas</option>
+                <option value="INFO">Informação</option>
+                <option value="WARNING">Aviso</option>
+                <option value="ERROR">Erro</option>
+              </select>
+            </label>
+            <label>Origem
+              <select name="source">
+                <option value="">Todas</option>
+                <option value="servidor">Servidor</option>
+                <option value="conversa">Conversa</option>
+                <option value="audio">Áudio</option>
+                <option value="esp">ESP32</option>
+                <option value="eventos">Eventos</option>
+                <option value="home_assistant">Home Assistant</option>
+              </select>
+            </label>
+            <label>Buscar nos registros
+              <input type="search" name="q" maxlength="120" placeholder="Código, mensagem ou ID">
+            </label>
+            <button class="primary" type="submit">Filtrar</button>
+          </form>
+          <p id="diagnostic-feedback" class="muted operation-feedback" role="status"></p>
+          <ol id="diagnostic-logs" class="diagnostic-logs"></ol>
+          <div class="diagnostic-pagination">
+            <button id="diagnostic-prev" type="button" disabled>Anterior</button>
+            <span id="diagnostic-page" class="muted">Página 1</span>
+            <button id="diagnostic-next" type="button" disabled>Próxima</button>
+          </div>
+        </section>
+      </section>
+
+      <section id="settings-view" class="view" aria-labelledby="settings-title" hidden>
+        <div class="page-header">
+          <h1 id="settings-title" tabindex="-1">Configurações</h1>
+        </div>
+        <section class="card" aria-labelledby="locale-form-title">
+          <h2 id="locale-form-title">Localização e fuso</h2>
+          <p class="muted">A cidade é usada em consultas sem destino explícito. Ajustes valem para novas conversas.</p>
+          <p class="muted">Horário do servidor</p>
+          <p class="locale-clock" id="locale-clock">—</p>
+          <p class="muted" id="locale-source"></p>
+          <form id="locale-form" class="locale-form">
+            <fieldset id="locale-fields" disabled>
+              <label for="locale-city">Cidade
+                <input id="locale-city" maxlength="64" placeholder="Sousa">
+              </label>
+              <label for="locale-region">Estado ou UF
+                <input id="locale-region" maxlength="40" placeholder="PB">
+              </label>
+              <label for="locale-country">País ou sigla
+                <input id="locale-country" maxlength="40" placeholder="BR">
+              </label>
+              <label for="locale-timezone">Fuso horário IANA
+                <input id="locale-timezone" maxlength="80" list="timezone-examples" spellcheck="false"
+                       placeholder="America/Sao_Paulo" aria-describedby="timezone-help">
+              </label>
+              <datalist id="timezone-examples">
+                <option value="America/Sao_Paulo"></option>
+                <option value="America/Recife"></option>
+                <option value="America/Manaus"></option>
+                <option value="America/Rio_Branco"></option>
+                <option value="Europe/Lisbon"></option>
+                <option value="UTC"></option>
+              </datalist>
+              <p id="timezone-help" class="muted">Deixe o fuso em branco para usar o relógio do sistema.</p>
+              <div class="locale-actions">
+                <button class="primary" type="submit">Salvar preferências</button>
+                <button id="locale-restore" type="button">Restaurar padrão</button>
+              </div>
+            </fieldset>
+            <p id="locale-feedback" role="status"></p>
+          </form>
+        </section>
+        <section class="card" aria-labelledby="context-retention-title">
+          <h2 id="context-retention-title">Contexto da conversa</h2>
+          <p class="muted">Define por quanto tempo o Juvenal pode retomar o histórico entre conversas com automações ativas.</p>
+          <form id="context-retention">
+            <fieldset id="context-retention-fields" class="retention-fields" disabled>
+              <label for="context-retention-value">Duração
+                <input id="context-retention-value" type="number" min="0" step="any" required>
+              </label>
+              <label for="context-retention-unit">Unidade
+                <select id="context-retention-unit">
+                  <option value="60">Minutos</option>
+                  <option value="3600">Horas</option>
+                  <option value="86400">Dias</option>
+                </select>
+              </label>
+              <div class="locale-actions">
+                <button class="primary" type="submit">Salvar retenção</button>
+                <button id="context-retention-restore" type="button">Restaurar padrão</button>
+              </div>
+            </fieldset>
+          </form>
+          <p id="context-retention-source" class="muted"></p>
+          <p id="context-retention-feedback" class="muted operation-feedback" role="status"></p>
+        </section>
+        <section class="card" aria-labelledby="effective-settings-title">
+          <h2 id="effective-settings-title">Configuração efetiva</h2>
+          <p id="effective-settings-feedback" class="muted operation-feedback" role="status"></p>
+          <dl id="effective-settings" class="effective-settings"></dl>
+        </section>
+        <section class="card" aria-labelledby="diagnostic-retention-title">
+          <h2 id="diagnostic-retention-title">Retenção do diagnóstico</h2>
+          <p id="diagnostic-storage" class="muted"></p>
+          <form id="diagnostic-retention">
+            <fieldset id="retention-fields" class="retention-fields" disabled>
+              <label for="retention-days">Dias de retenção
+                <input id="retention-days" type="number" min="1" max="90" step="1" required>
+              </label>
+              <div class="locale-actions">
+                <button class="primary" type="submit">Salvar retenção</button>
+                <button id="retention-restore" type="button">Restaurar padrão</button>
+              </div>
+            </fieldset>
+          </form>
+          <p id="retention-source" class="muted"></p>
+          <p id="retention-feedback" class="muted operation-feedback" role="status"></p>
+        </section>
+      </section>
+    </main>
   </div>
 
-  <dialog id="catalog-dialog" aria-labelledby="catalog-title">
-    <div class="catalog-header">
-      <h2 id="catalog-title">Automações</h2>
-      <button id="catalog-close" type="button" aria-label="Fechar catálogo">Fechar</button>
-    </div>
-    <p class="catalog-note">Cadastros não executam ações. A execução depende das ferramentas configuradas no servidor.</p>
-    <p id="catalog-status" role="status" aria-live="polite"></p>
-    <div class="catalog-toolbar">
-      <button id="catalog-reload" type="button">Recarregar</button>
-      <button id="catalog-new" type="button" disabled>Nova automação</button>
-    </div>
-    <ul id="catalog-list"></ul>
-    <form id="catalog-form" class="hidden">
-      <label>ID estável <input id="automation-id" required maxlength="64" pattern="[a-z][a-z0-9_-]{0,63}"></label>
-      <label>Título <input id="automation-title" required maxlength="100"></label>
-      <label>Descrição <input id="automation-description" maxlength="400"></label>
-      <label><input id="automation-enabled" type="checkbox"> Habilitada no catálogo</label>
-      <label>Ação <select id="automation-action"></select></label>
-      <fieldset id="automation-parameters"><legend>Parâmetros permitidos</legend></fieldset>
-      <label>Exemplos e sinônimos, um por linha
-        <textarea id="automation-examples" rows="3" maxlength="1280"></textarea>
-      </label>
-      <label>Identidades permitidas, separadas por vírgula
-        <input id="automation-permissions" required value="local, web:operator" maxlength="1024">
-      </label>
-      <small>local: microfone do servidor; web:operator: operador do painel; esp:ID: dispositivo autenticado.</small>
-      <label>Confirmação
-        <select id="automation-confirmation">
-          <option value="always">Exigir confirmação</option>
-          <option value="never">Executar sem confirmação adicional</option>
-        </select>
-      </label>
-      <label>Orientação de resultado <input id="automation-result-hint" maxlength="200"></label>
-      <div class="catalog-toolbar">
-        <button type="submit">Salvar</button>
-        <button id="catalog-cancel" type="button">Cancelar edição</button>
-      </div>
-    </form>
-  </dialog>
-
   <script src="/static/app.js"></script>
+  <script src="/static/esp-audio.js"></script>
   <script src="/static/catalog.js"></script>
+  <script src="/static/panel-events.js"></script>
+  <script src="/static/locale.js"></script>
+  <script src="/static/context-retention.js"></script>
+  <script src="/static/panel-operations.js"></script>
+  <script src="/static/conversation-profile.js"></script>
+  <script src="/static/llm-profiles.js"></script>
+  <script src="/static/action-memory.js"></script>
+  <script src="/static/reminders.js"></script>
 </body>
 </html>

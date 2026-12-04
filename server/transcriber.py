@@ -2,14 +2,14 @@
 
 import asyncio
 import logging
-import os
 import time
 from collections import deque
 
 import numpy as np
 
-from config import flag, integer, number, local_device, whisper_options
+from config import asr_backend, flag, integer, number, local_device, parakeet_model, whisper_options
 from asr_diagnostics import ASRDiagnostics
+from diagnostics import PANEL_LOG
 from runtime import SingleWorker
 
 logger = logging.getLogger(__name__)
@@ -147,7 +147,7 @@ class PCMTranscriber:
                 raise
             except Exception:
                 self.last_error = "capture_or_transcription_failed"
-                logger.warning("Falha de captura/transcrição; recursos liberados")
+                logger.warning("Falha de captura/transcrição; recursos liberados", extra=PANEL_LOG)
             finally:
                 self._session_active = False
                 self._close_stream()
@@ -224,7 +224,7 @@ class WhisperTranscriber(PCMTranscriber):
         result = " ".join(texts)
         words = result.lower().split()
         if len(words) > 6 and len(set(words)) / len(words) < .4:
-            logger.warning("Transcrição repetitiva descartada")
+            logger.warning("Transcrição repetitiva descartada", extra=PANEL_LOG)
             return ""
         return result
 
@@ -232,7 +232,7 @@ class WhisperTranscriber(PCMTranscriber):
 class ParakeetTranscriber(PCMTranscriber):
     def __init__(self):
         super().__init__()
-        model = os.getenv("PARAKEET_MODEL", "alefiury/parakeet-tdt-v3-ptBR-30s-onnx").strip()
+        model = parakeet_model()
         if not model:
             raise ValueError("PARAKEET_MODEL vazio")
         threads = integer("PARAKEET_CPU_THREADS", 0, 64, 0)
@@ -261,7 +261,7 @@ class ParakeetTranscriber(PCMTranscriber):
 
 
 def create_transcriber():
-    backend = os.getenv("ASR_BACKEND", "whisper").strip().lower()
+    backend = asr_backend()
     if backend == "whisper":
         return WhisperTranscriber(**whisper_options())
     if backend == "parakeet":

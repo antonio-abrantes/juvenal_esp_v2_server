@@ -1,5 +1,6 @@
 """Configuração única, carregada antes dos módulos que usam o ambiente."""
 
+import logging
 import math
 import os
 import re
@@ -10,6 +11,7 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+MAX_CONTEXT_TTL_SECONDS = 7 * 24 * 60 * 60
 ENV_FILE = Path(os.getenv("JUVENAL_ENV_FILE", str(PROJECT_ROOT / ".env"))).expanduser()
 if not ENV_FILE.is_absolute():
     ENV_FILE = PROJECT_ROOT / ENV_FILE
@@ -52,9 +54,21 @@ def whisper_options():
             "compute_type": os.getenv("WHISPER_COMPUTE_TYPE", "int8")}
 
 
+def asr_backend():
+    return os.getenv("ASR_BACKEND", "whisper").strip().lower()
+
+
+def parakeet_model():
+    return os.getenv("PARAKEET_MODEL", "alefiury/parakeet-tdt-v3-ptBR-30s-onnx").strip()
+
+
+def tts_selection():
+    return os.getenv("TTS_BACKEND", "piper"), os.getenv("PIPER_MODEL", "pt_PT-tugao-medium")
+
+
 def tts_options():
-    return {"backend": os.getenv("TTS_BACKEND", "piper"),
-            "model_name": os.getenv("PIPER_MODEL", "pt_PT-tugao-medium"),
+    backend, model = tts_selection()
+    return {"backend": backend, "model_name": model,
             "models_dir": str(PROJECT_ROOT / "models"),
             "length_scale": number("PIPER_LENGTH_SCALE", 1, 10),
             "volume": number("PIPER_VOLUME", 1, 10, 0),
@@ -113,6 +127,7 @@ class Settings:
     delivery_timeout: float
     conversation_timeout: float
     conversation_idle_timeout: float
+    voice_opening_filter: bool
     esp_silence_timeout: float
     idle_enabled: bool
     idle_message: str
@@ -162,6 +177,11 @@ class Settings:
         password = os.getenv("PANEL_PASSWORD", "")
         if bool(username) != bool(password):
             raise ValueError("PANEL_USERNAME e PANEL_PASSWORD devem ser definidos juntos")
+        try:
+            voice_opening_filter = flag("VOICE_OPENING_FILTER_ENABLED", True)
+        except ValueError:
+            voice_opening_filter = False
+            logging.getLogger(__name__).warning("VOICE_OPENING_FILTER_ENABLED inválido; filtro inicial desativado.")
         return cls(
             output_mode=mode, legacy_endpoint=legacy, endpoint_url=url,
             endpoint_format=fmt, endpoint_key=key, endpoint_auth_header=header,
@@ -177,7 +197,7 @@ class Settings:
             wake_model=project_path(os.getenv("WAKE_WORD_MODEL", "models/juvehnal.tflite")),
             history_messages=integer("CONTEXT_MAX_MESSAGES", 20, 100, 2),
             history_bytes=integer("CONTEXT_MAX_BYTES", 65536, 1048576, 1024),
-            context_ttl=number("CONTEXT_TTL_SECONDS", 1800, 86400),
+            context_ttl=number("CONTEXT_TTL_SECONDS", 1800, MAX_CONTEXT_TTL_SECONDS),
             max_contexts=integer("CONTEXT_MAX_COUNT", 8, 64),
             text_bytes=integer("RESPONSE_MAX_BYTES", 32768, 131072, 256),
             token_queue_bytes=integer("TOKEN_QUEUE_MAX_BYTES", 65536, 262144, 1024),
@@ -186,6 +206,7 @@ class Settings:
             delivery_timeout=number("DELIVERY_TIMEOUT_SECONDS", 60, 120),
             conversation_timeout=number("CONVERSATION_TIMEOUT", 15, 120),
             conversation_idle_timeout=number("CONVERSATION_IDLE_TIMEOUT_SECONDS", 10, 3600, .1),
+            voice_opening_filter=voice_opening_filter,
             esp_silence_timeout=number("ESP_SILENCE_TIMEOUT", 1.8, 10),
             idle_enabled=flag("IDLE_MESSAGE_ENABLED", True),
             idle_message=os.getenv("IDLE_MESSAGE", "Estou voltando ao modo de espera. Me chame quando precisar!"),
@@ -343,3 +364,48 @@ class ESPSettings:
 
 
 esp_settings = ESPSettings.from_environment()
+
+
+@dataclass(frozen=True)
+class EventsSettings:
+    """Recepção de eventos opcional; configuração inválida não derruba a conversa."""
+
+    enabled: bool = False
+    api_key: str = field(default="", repr=False)
+    device_id: str = ""
+    humanize_default: bool = True
+    ttl_seconds: int = 300
+    queue_max: int = 100
+    retention_days: int = 7
+    actions_enabled: bool = False
+    log_content: bool = False
+    error: str = ""
+
+    @classmethod
+    def from_environment(cls):
+        enabled = False
+        try:
+            enabled = flag("EVENTS_ENABLED", False)
+            # Módulo desligado não depende de seus campos opcionais.
+            if not enabled:
+                return cls()
+            key = os.getenv("EVENTS_API_KEY", "")
+            if len(key) > 1024 or any(not 33 <= ord(char) <= 126 for char in key):
+                raise ValueError("events_api_key_invalid")
+            device = os.getenv("EVENTS_DEFAULT_DEVICE_ID", "").strip() or settings.esp_device_id
+            if (not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", device)
+                    or device != settings.esp_device_id):
+                raise ValueError("events_device_invalid")
+            return cls(
+                enabled=True, api_key=key, device_id=device,
+                humanize_default=flag("EVENTS_HUMANIZE_DEFAULT", True),
+                ttl_seconds=integer("EVENTS_DEFAULT_TTL_SECONDS", 300, 86400),
+                queue_max=integer("EVENTS_QUEUE_MAX", 100, 1000),
+                retention_days=integer("EVENTS_RETENTION_DAYS", 7, 30),
+                actions_enabled=flag("EVENTS_ACTIONS_ENABLED", False),
+                log_content=flag("EVENTS_LOG_CONTENT", False))
+        except (ValueError, TypeError):
+            return cls(enabled=enabled, error="events_configuration_invalid")
+
+
+events_settings = EventsSettings.from_environment()

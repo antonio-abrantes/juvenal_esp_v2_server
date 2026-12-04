@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from automation_catalog import CatalogError, validate_parameters
 from config import hass_settings, settings, tool_settings
+from light_context import RecentLights, REFERENCE_SECONDS
 from providers import tool_calling_capability
 from tools.hass_client import HomeAssistantTransport
 from tools.registry import ArgumentError, ToolDefinition, ToolRegistry, ToolResult
@@ -43,8 +44,9 @@ class PendingAction:
 
 
 class AutomationTools:
-    def __init__(self, catalog, provider):
+    def __init__(self, catalog, provider, action_memory):
         self.catalog, self.provider = catalog, provider
+        self.action_memory = action_memory
         self.transport = HomeAssistantTransport()
         self.registry = ToolRegistry()
         self.registry.register(ToolDefinition(
@@ -80,11 +82,41 @@ class AutomationTools:
             return available, reason
         return True, ""
 
+    def context_available(self, identity):
+        return (hass_settings.mode == "api" and self.ready()[0]
+                and self._trusted_identity(identity))
+
+    @staticmethod
+    def event_command_availability():
+        available, reason = hass_settings.availability()
+        if available and hass_settings.require_catalog:
+            return False, "hass_catalog_required"
+        return available, reason
+
+    async def execute_event_command(self, command, session, expires_at):
+        available, reason = self.event_command_availability()
+        if not available:
+            if reason == "hass_catalog_required":
+                return ToolResult("denied", reason,
+                                  "Use a conversa do Juvenal para pedir uma ação do catálogo.")
+            return ToolResult("denied", reason, "O módulo Home Assistant está indisponível.")
+
+        def prepare():
+            if not self.event_command_availability()[0]:
+                raise ArgumentError("hass_unavailable")
+            return None, {"command": command.strip()}
+
+        return await self.transport.execute(prepare, session, send_before=expires_at)
+
     @staticmethod
     def trusted_identity(session):
-        if session.identity in {"local", "web:operator"}:
+        return AutomationTools._trusted_identity(session.identity)
+
+    @staticmethod
+    def _trusted_identity(identity):
+        if identity in {"local", "web:operator"}:
             return True
-        return bool(settings.esp_token and session.identity == "esp:" + settings.esp_device_id)
+        return bool(settings.esp_token and identity == "esp:" + settings.esp_device_id)
 
     async def capability(self):
         ready, reason = self.ready()
@@ -104,7 +136,7 @@ class AutomationTools:
                     "catalog_required": True,
                     "hass_enabled": hass_settings.enabled, "hass_mode": hass_settings.mode}
 
-    async def offer(self, session):
+    async def offer(self, session, text):
         policy = ("Ações físicas só são executadas pelas ferramentas oferecidas pelo backend. "
                   "Nunca afirme ter acionado dispositivos sem resultado success. "
                   "unknown significa resultado incerto, sem repetir. denied/failed não são sucesso. "
@@ -132,20 +164,32 @@ class AutomationTools:
                 ". " + reasons.get(reason, "") +
                 " Responda perguntas normalmente; para pedidos de ação, informe a indisponibilidade."), ""
         if not hass_settings.require_catalog:
+            memory = self.action_memory.context(text) if hass_settings.mode == "api" else ""
             return [self.registry.definitions["home_assistant"].schema()], policy + (
-                "Não é necessário cadastrar ações no Juvenal. A IA do Home Assistant interpreta "
-                "o comando recebido. Encaminhe apenas o pedido residencial do usuário, com contexto "
-                "necessário para resolver referências, sem inventar entidade ou ação. "
-                "Para intenção clara, não peça confirmação adicional. Se erro de transcrição "
-                "deixar dúvida sobre a ação, negação, dispositivo ou valor, esclareça antes "
-                "de chamar a ferramenta; não encaminhe uma interpretação incerta para execução. "
-                "Aguarde o resultado real da ferramenta."), ""
+                "Para um comando residencial com ação e alvo identificáveis, use a ferramenta "
+                "imediatamente. Use o nome conhecido do dispositivo se a pronúncia e o contexto "
+                "apontarem claramente para ele. Se só a grafia for incerta, passe o nome ouvido "
+                "e o local para o Home Assistant resolver pelos aliases. Preserve ação, alvo, "
+                "negação e valores. Pergunte somente se faltar um dado essencial ou restar uma "
+                "dúvida que possa mudar a ação. "
+                "Aguarde o resultado da ferramenta.") + self._light_context(session) + memory, ""
         try:
-            snapshot = await asyncio.to_thread(self.catalog.snapshot)
+            entries, revision = await self._offered_catalog(session)
         except CatalogError:
             logger.warning("Turno %s: HA ferramenta bloqueada motivo=catalog_invalid; nenhum POST",
                            session.turn_id)
             return [], policy + "Catálogo inválido. Não execute nem afirme executar ações.", ""
+        if not entries:
+            logger.info("Turno %s: HA ferramenta bloqueada motivo=catalog_no_authorized_actions; nenhum POST",
+                        session.turn_id)
+            return [], policy + "Nenhuma automação está disponível para esta identidade.", revision
+        schema = self.registry.definitions["home_assistant"].schema()
+        memory = self.action_memory.context(text, entries) if hass_settings.mode == "api" else ""
+        return [schema], policy + "Catálogo autorizado em JSON:\n" + json.dumps(
+            entries, ensure_ascii=False) + self._light_context(session) + memory, revision
+
+    async def _offered_catalog(self, session):
+        snapshot = await asyncio.to_thread(self.catalog.snapshot)
         entries = []
         for entry in snapshot.automations:
             if entry["enabled"] and session.identity in entry["permissions"]:
@@ -155,15 +199,48 @@ class AutomationTools:
                 if len(json.dumps([*entries, item], ensure_ascii=False).encode("utf-8")) > 32768:
                     break
                 entries.append(item)
-        if not entries:
-            logger.info("Turno %s: HA ferramenta bloqueada motivo=catalog_no_authorized_actions; nenhum POST",
-                        session.turn_id)
-            return [], policy + "Nenhuma automação está disponível para esta identidade.", snapshot.revision
-        schema = self.registry.definitions["home_assistant"].schema()
         # A seleção visível não autoriza entradas omitidas do prompt por limite de tamanho.
         session.offered_automations = {entry["id"] for entry in entries}
-        return [schema], policy + "Catálogo autorizado em JSON:\n" + json.dumps(
-            entries, ensure_ascii=False), snapshot.revision
+        return entries, snapshot.revision
+
+    @staticmethod
+    def _light_context(session):
+        context = session.context
+        if not context.automation_context:
+            return ""
+        now = time.monotonic()
+        references = context.lights.candidates(now) if context.lights is not None else ()
+        targets = [{"entity_id": item.confirmed.entity_id, "nome": item.confirmed.alias}
+                   for item in references]
+        follow_up = (" Uma resposta curta pode completar o alvo da sua última pergunta."
+                     if now - context.updated <= 60 else
+                     " Peça o alvo atual quando a fala depender de um esclarecimento antigo.")
+        return ("\nPara resolver uma referência a luz sem alvo explícito, use estes alvos recentes "
+                "confirmados em JSON: " + json.dumps(targets, ensure_ascii=False) +
+                ". Use a ação solicitada agora. Quando o contexto deixar mais de um alvo possível "
+                "ou nenhum alvo identificável, pergunte somente qual luz. Um alvo indicado "
+                "pelo usuário tem prioridade." + follow_up)
+
+    async def _execute_and_record(self, prepare, session):
+        result = await self.transport.execute(prepare, session)
+        self.action_memory.record(result, session.turn_id)
+        return result
+
+    @staticmethod
+    def observe_light_result(result, session):
+        context = session.context
+        if not context.automation_context:
+            return
+        confirmed = result.confirmed_action
+        if result.status == "success" and confirmed is not None and confirmed.entity_id.startswith("light."):
+            now = time.monotonic()
+            if context.lights is None:
+                context.lights = RecentLights()
+            context.lights.record(confirmed, now)
+            context.updated = now
+        elif (confirmed is None and context.lights is not None and session.hass_delivery == "api"
+              and result.status in {"success", "failed", "unknown"} and result.code != "hass_query_answer"):
+            context.lights.uncertain_until = time.monotonic() + REFERENCE_SECONDS
 
     def _prepare(self, arguments, identity, revision):
         snapshot = self.catalog.snapshot()
@@ -214,7 +291,7 @@ class AutomationTools:
             session.tool_results[fingerprint] = ToolResult(
                 "unknown", "action_interrupted", "A ação foi interrompida; não vou repetir.")
             session.tool_results[physical_key] = session.tool_results[fingerprint]
-            result = await self.transport.execute(lambda: self._prepare(
+            result = await self._execute_and_record(lambda: self._prepare(
                 call.arguments, session.identity, session.catalog_revision), session)
         session.tool_results[fingerprint] = result
         session.tool_results[physical_key] = result
@@ -240,7 +317,7 @@ class AutomationTools:
 
         session.tool_results[fingerprint] = ToolResult(
             "unknown", "action_interrupted", "A ação foi interrompida; não vou repetir.")
-        result = await self.transport.execute(prepare, session)
+        result = await self._execute_and_record(prepare, session)
         session.tool_results[fingerprint] = result
         logger.info("Turno %s: ferramenta=home_assistant estado=%s motivo=%s catalogo=false",
                     session.turn_id, result.status, result.code)
@@ -263,5 +340,5 @@ class AutomationTools:
                               "A proposta anterior foi cancelada. Faça seu novo pedido novamente.")
         if not self.ready()[0] or not self.trusted_identity(session) or self.busy:
             return ToolResult("denied", "confirmation_unavailable", "A ação está indisponível; nada foi reenviado.")
-        return await self.transport.execute(
+        return await self._execute_and_record(
             lambda: self._prepare(pending.arguments, session.identity, pending.revision), session)

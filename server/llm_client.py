@@ -23,8 +23,8 @@ _MESES = ["", "janeiro", "fevereiro", "março", "abril", "maio", "junho",
           "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"]
 
 
-def _resolve_placeholders(template):
-    now = datetime.now()
+def _resolve_placeholders(template, now=None):
+    now = now or datetime.now()
     date = f"{now.day} de {_MESES[now.month]} de {now.year}"
     day, hour = _DIAS[now.weekday()], now.strftime("%H:%M")
     for key, value in {"DATA_HORA": f"{day}, {date}, {hour}", "DATA": date,
@@ -38,8 +38,8 @@ class LLMError(RuntimeError):
 
 
 class LLMClient:
-    def __init__(self, system_prompt=None, prompt_path=None, max_tokens=300, temperature=0.7):
-        self.provider = get_active_provider()
+    def __init__(self, system_prompt=None, prompt_path=None, max_tokens=300, temperature=0.7, *, provider=None):
+        self.provider = provider if provider is not None else get_active_provider()
         self.worker = SingleWorker()
         self.max_tokens, self.temperature = max_tokens, temperature
         path = prompt_path or settings.prompt_path
@@ -53,14 +53,16 @@ class LLMClient:
             "Interprete erros de transcrição pelo contexto quando a intenção for clara; "
             "se houver dúvida, peça um esclarecimento breve sem repetir a frase defeituosa. "
             "Não execute ações de intenção ambígua. Não invente fatos, identidades ou ações realizadas.")
-        self._is_webhook = self.provider.model == "webhook"
+        self._is_webhook = (self.provider.provider_id == "webhook"
+                            or not self.provider.provider_id and self.provider.model == "webhook")
         self._url = (self.provider.base_url if self._is_webhook else
                      self.provider.base_url.rstrip("/") + "/chat/completions")
         self._headers = {"Content-Type": "application/json"}
-        if self._is_webhook:
-            self._headers["X-API-Key"] = self.provider.api_key
-        else:
-            self._headers["Authorization"] = f"Bearer {self.provider.api_key}"
+        if self.provider.api_key:
+            if self._is_webhook:
+                self._headers["X-API-Key"] = self.provider.api_key
+            else:
+                self._headers["Authorization"] = f"Bearer {self.provider.api_key}"
         logger.info("Provedor conversacional configurado; histórico gerido pelo núcleo")
 
     @property
@@ -79,7 +81,7 @@ class LLMClient:
         return payload
 
     async def chat(self, user_message, history=(), timeout=None, *, messages=None,
-                   tool_schemas=(), instructions="", reply=None):
+                   tool_schemas=(), instructions="", reply=None, system_prompt=None, local_now=None):
         timeout = min(timeout or settings.llm_timeout, settings.llm_timeout)
         deadline = time.monotonic() + timeout
         tokens = queue.Queue(maxsize=128)
@@ -102,13 +104,15 @@ class LLMClient:
 
         def produce():
             start_gate.wait()
-            conversation = [{"role": "system", "content": _resolve_placeholders(self._prompt_template)}]
+            prompt = _resolve_placeholders(self._prompt_template, local_now) if system_prompt is None else system_prompt
+            conversation = [{"role": "system", "content": prompt}]
             if instructions:
                 conversation.append({"role": "system", "content": instructions})
             conversation.extend(messages if messages is not None else
                                 [*history, {"role": "user", "content": user_message}])
-            payload = ({"message": (instructions + "\n\nMensagem do usuário:\n" + user_message
-                                    if instructions else user_message)} if self._is_webhook else
+            webhook_instructions = instructions or system_prompt
+            payload = ({"message": (webhook_instructions + "\n\nMensagem do usuário:\n" + user_message
+                                    if webhook_instructions else user_message)} if self._is_webhook else
                        self._payload(conversation, True))
             if tool_schemas:
                 if self._is_webhook:

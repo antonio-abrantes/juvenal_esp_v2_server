@@ -2,6 +2,7 @@ const WS_URL = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.h
 let ws = null;
 let currentAgentMsg = null;
 let reconnectTimer = null;
+let wakeTimer = null;
 
 const conversation = document.getElementById("conversation");
 const statusBadge  = document.getElementById("status-badge");
@@ -9,16 +10,33 @@ const partialText  = document.getElementById("partial-text");
 const listenAnim   = document.getElementById("listening-anim");
 const wakeAnim     = document.getElementById("wake-word-anim");
 const connDot      = document.getElementById("connection-dot");
+const connLabel    = document.getElementById("connection-label");
+const clearButton  = document.getElementById("clear-btn");
+const panelNav     = document.getElementById("panel-nav");
+const menuToggle   = document.getElementById("menu-toggle");
+const liveView     = document.getElementById("live-view");
+const automationView = document.getElementById("automation-view");
+const routes = {
+  "/": liveView,
+  "/automacoes": automationView,
+  "/personalidade": document.getElementById("personality-view"),
+  "/ias-e-modelos": document.getElementById("llm-profiles-view"),
+  "/memoria": document.getElementById("action-memory-view"),
+  "/lembretes": document.getElementById("reminders-view"),
+  "/diagnostico": document.getElementById("diagnostic-view"),
+  "/configuracoes": document.getElementById("settings-view"),
+};
 
 const STATE_LABELS = {
-  idle:       { text: 'Aguardando "juvehnal"', cls: "idle" },
-  wake:       { text: "Wake word detetada! 🔔", cls: "wake" },
-  listening:  { text: "Ouvindo... 🎙️", cls: "listening" },
-  processing: { text: "Processando... 🧠", cls: "processing" },
-  speaking:   { text: "Respondendo... 🔊", cls: "speaking" },
+  idle:       { text: "Aguardando “Juvenal”", cls: "idle" },
+  wake:       { text: "Wake word detectada", cls: "wake" },
+  listening:  { text: "Ouvindo…", cls: "listening" },
+  processing: { text: "Processando…", cls: "processing" },
+  speaking:   { text: "Respondendo…", cls: "speaking" },
 };
 
 function setUIState(state) {
+  clearTimeout(wakeTimer);
   const s = STATE_LABELS[state] || STATE_LABELS.idle;
   statusBadge.textContent = s.text;
   statusBadge.className = `badge ${s.cls}`;
@@ -27,10 +45,10 @@ function setUIState(state) {
   listenAnim.classList.toggle("hidden", state !== "listening");
 
   if (state !== "listening") partialText.textContent = "";
+  if (state !== "listening") document.dispatchEvent(new Event("esp-input-stop"));
 }
 
 function addMessage(role, text) {
-  // Remover empty state se presente
   const empty = conversation.querySelector(".empty-state");
   if (empty) empty.remove();
 
@@ -48,13 +66,16 @@ function connect() {
 
   ws.onopen = () => {
     connDot.className = "dot connected";
+    connLabel.textContent = "Servidor conectado";
+    clearButton.disabled = false;
     clearTimeout(reconnectTimer);
-    console.log("✅ WebSocket conectado");
   };
 
   ws.onclose = () => {
     connDot.className = "dot disconnected";
-    console.log("🔌 WebSocket desconectado. Reconectando em 3s...");
+    connLabel.textContent = "Reconectando…";
+    clearButton.disabled = true;
+    document.dispatchEvent(new Event("esp-input-stop"));
     reconnectTimer = setTimeout(connect, 3000);
   };
 
@@ -74,11 +95,17 @@ function handleEvent(msg) {
 
     case "wake_word":
       setUIState("wake");
-      setTimeout(() => setUIState("listening"), 800);
+      wakeTimer = setTimeout(() => setUIState("listening"), 800);
       break;
 
     case "state_change":
       setUIState(msg.state);
+      break;
+
+    case "esp_input_level":
+      if (!liveView.hidden && statusBadge.classList.contains("listening")) {
+        document.dispatchEvent(new CustomEvent("esp-input-level", { detail: msg }));
+      }
       break;
 
     case "transcript_partial":
@@ -145,8 +172,14 @@ function handleEvent(msg) {
     }
 
     case "tool_result":
-      if (msg.status === "unknown") {
+      if (msg.name === "home_assistant" && msg.code === "hass_action_done" && msg.status === "success") {
+        addMessage("system", "Home Assistant confirmou a ação.");
+      } else if (msg.name === "home_assistant" && msg.code === "hass_text_accepted") {
+        addMessage("system", "Pedido recebido pelo serviço externo. Execução ainda sem confirmação.");
+      } else if (msg.status === "unknown") {
         addMessage("system", "O resultado da automação é incerto. Nenhum reenvio automático será feito.");
+      } else if (msg.name === "home_assistant" && msg.status === "failed") {
+        addMessage("system", "O Home Assistant informou uma falha na operação.");
       }
       break;
 
@@ -154,7 +187,7 @@ function handleEvent(msg) {
       currentAgentMsg = null;
       conversation.innerHTML = `
         <div class="empty-state">
-          <p>💬 Diga <strong>"juvehnal"</strong> para começar</p>
+          <p>Diga <strong>“Juvenal”</strong> para começar.</p>
           <small>Histórico limpo</small>
         </div>`;
       break;
@@ -167,5 +200,46 @@ function clearHistory() {
   }
 }
 
-// Iniciar
+function setMenu(open) {
+  menuToggle.setAttribute("aria-expanded", String(open));
+  panelNav.classList.toggle("open", open);
+}
+
+function updateRoute(moveFocus = false) {
+  const path = location.pathname.replace(/\/$/, "") || "/";
+  const view = routes[path] || liveView;
+  for (const page of Object.values(routes)) page.hidden = page !== view;
+  const title = view.querySelector("h1");
+  document.title = `${title.textContent} · Juvenal`;
+  for (const link of panelNav.querySelectorAll("a")) {
+    if (routes[link.pathname] === view) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  setMenu(false);
+  if (moveFocus) {
+    document.querySelector("main").scrollTop = 0;
+    title.focus({ preventScroll: true });
+  }
+  if (view === liveView) conversation.scrollTop = conversation.scrollHeight;
+  document.dispatchEvent(new Event("panel:route"));
+}
+
+menuToggle.addEventListener("click", () => setMenu(!panelNav.classList.contains("open")));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && panelNav.classList.contains("open")) {
+    setMenu(false);
+    menuToggle.focus();
+  }
+});
+for (const link of document.querySelectorAll("a[data-route]")) {
+  link.addEventListener("click", (event) => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (link.pathname !== location.pathname) history.pushState(null, "", link.pathname);
+    updateRoute(true);
+  });
+}
+window.addEventListener("popstate", () => updateRoute(true));
+clearButton.addEventListener("click", clearHistory);
+updateRoute();
 connect();

@@ -6,6 +6,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
+from action_memory import ConfirmedAction
 from config import settings
 
 
@@ -81,6 +82,7 @@ class ToolResult:
     code: str
     message: str
     data: dict = field(default_factory=dict)
+    confirmed_action: ConfirmedAction | None = None
 
     def content(self):
         return json.dumps({"status": self.status, "code": self.code,

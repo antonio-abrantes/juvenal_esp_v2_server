@@ -13,12 +13,15 @@ from array import array
 from uuid import uuid4
 
 from config import settings, esp_settings
+from diagnostics import PANEL_LOG
 from runtime import CapacityBusy
 from tools.registry import ArgumentError, decode_json
+from voice_opening import discard_opening_transcript
 
 logger = logging.getLogger(__name__)
 FORMAT = {"sample_rate": 16000, "channels": 1, "sample_format": "s16le"}
 PREROLL_BYTES = 16000  # 500 ms; silencio de espera nunca acumula uma fala inteira.
+METER_INTERVAL = 0.2
 
 
 class ESPProtocolError(RuntimeError):
@@ -57,11 +60,12 @@ class ESPConnection:
         self.listen_ready = self.speech_started = self.speech_reported = False
         self.input_stopping = False
         self.idle_deadline = self.capture_deadline = self.speech_start_bytes = None
+        self.listen_deadline = None
         self.output_active = self.output_end_sent = False
         self.sent_bytes = self.consumed_bytes = 0
         self.credit = asyncio.Event()
         self.playback_done = asyncio.Event()
-        self.reader = self.runner = None
+        self.reader = self.runner = self.meter_task = None
         self.stopped = False
         self.response = ""
         self.turns = 0
@@ -132,10 +136,13 @@ class ESPConnection:
                 if not self.receiving or self.listen_ready or payload:
                     raise ESPProtocolError("invalid_input_ready")
                 self.listen_ready = True
-                self.idle_deadline = time.monotonic() + settings.conversation_idle_timeout
+                if self.listen_deadline is None:
+                    self.listen_deadline = time.monotonic() + settings.conversation_idle_timeout
+                self.idle_deadline = self.listen_deadline
                 self.enqueue("ready", payload)
                 logger.info("Sessao %s turno %s: escuta pronta; inatividade=%.2fs",
-                            self.session.session_id, self.session.turn_id, settings.conversation_idle_timeout)
+                            self.session.session_id, self.session.turn_id,
+                            max(0, self.idle_deadline - time.monotonic()))
             elif event == "input.speech_started":
                 if not self.receiving or not self.listen_ready or self.speech_reported or payload:
                     raise ESPProtocolError("invalid_speech_started")
@@ -149,24 +156,28 @@ class ESPConnection:
                     raise ESPProtocolError("input_totals_mismatch")
                 self.receiving = False
                 self.enqueue("end", payload)
-            elif event == "playback.credit":
-                consumed = payload.get("consumed_bytes")
-                if (not self.output_active or set(payload) != {"consumed_bytes"}
-                        or type(consumed) is not int or consumed % 2
-                        or not self.consumed_bytes <= consumed <= self.sent_bytes):
-                    raise ESPProtocolError("invalid_playback_credit")
-                self.consumed_bytes = consumed
-                self.credit.set()
-            elif event == "playback.finished":
-                async with self.send_lock:
-                    if (not self.output_active or not self.output_end_sent or self.playback_done.is_set()
-                            or payload != {"total_bytes": self.sent_bytes,
-                                          "total_samples": self.sent_bytes // 2}
-                            or any(type(value) is not int for value in payload.values())):
-                        raise ESPProtocolError("invalid_playback_ack")
-                    self.playback_done.set()
-            else:
+            elif not await self.receive_playback(event, payload):
                 raise ESPProtocolError("unexpected_event")
+
+    async def receive_playback(self, event, payload):
+        if event == "playback.credit":
+            consumed = payload.get("consumed_bytes")
+            if (not self.output_active or set(payload) != {"consumed_bytes"}
+                    or type(consumed) is not int or consumed % 2
+                    or not self.consumed_bytes <= consumed <= self.sent_bytes):
+                raise ESPProtocolError("invalid_playback_credit")
+            self.consumed_bytes = consumed
+            self.credit.set()
+        elif event == "playback.finished":
+            async with self.send_lock:
+                if (not self.output_active or not self.output_end_sent or self.playback_done.is_set()
+                        or payload != {"total_bytes": self.sent_bytes, "total_samples": self.sent_bytes // 2}
+                        or any(type(value) is not int for value in payload.values())):
+                    raise ESPProtocolError("invalid_playback_ack")
+                self.playback_done.set()
+        else:
+            return False
+        return True
 
     async def next_input(self, deadline):
         timeout = min(deadline, self.session.deadline) - time.monotonic()
@@ -207,6 +218,7 @@ class ESPConnection:
         speech = stopping = idle_expired = False
         stop_deadline = None
         next_log = time.monotonic() + 2
+        next_meter, meter_rms, meter_clipped = 0.0, 0.0, False
         while True:
             deadline = (stop_deadline if stopping else self.capture_deadline
                         if self.speech_started else self.idle_deadline)
@@ -262,6 +274,14 @@ class ESPConnection:
                 if sys.byteorder != "little":
                     block.byteswap()
                 rms = math.sqrt(sum(sample * sample for sample in block) / 320)
+                meter_rms = max(rms, meter_rms)
+                meter_clipped = meter_clipped or 32767 in block or -32768 in block
+                now = time.monotonic()
+                if now >= next_meter and (self.meter_task is None or self.meter_task.done()):
+                    self.meter_task = asyncio.create_task(self.manager.engine.emit({
+                        "event": "esp_input_level", "rms": round(meter_rms), "clipped": meter_clipped,
+                    }), name="esp-input-meter")
+                    next_meter, meter_rms, meter_clipped = now + METER_INTERVAL, 0.0, False
                 if not speech:
                     preroll.extend(raw)
                     if len(preroll) > PREROLL_BYTES:
@@ -294,11 +314,13 @@ class ESPConnection:
                     next_log = time.monotonic() + 2
 
     async def run(self):
-        turns = 0
         await self.manager.engine.event(self.session, "wake_word")
         await self.manager.engine.event(self.session, "conversation_start")
         while True:
             self.session.check()
+            opening = settings.voice_opening_filter and self.turns == 0
+            if self.listen_deadline is not None and time.monotonic() >= self.listen_deadline:
+                return "inactivity"
             self.waiting_input = True
             self.listen_ready = self.speech_started = self.speech_reported = False
             self.input_stopping = False
@@ -311,7 +333,7 @@ class ESPConnection:
             await self.send("session.ready", {**FORMAT,
                 "output_mode": self.manager.engine.output.mode_for(self.session),
                 "vad_start_rms": esp_settings.vad_start_rms,
-                "conversation_events": True, "continuation": turns > 0})
+                "conversation_events": True, "continuation": self.turns > 0})
             audio = await self.capture()
             if audio is None:
                 return "inactivity"
@@ -327,19 +349,25 @@ class ESPConnection:
             self.session.check()
             logger.info("Sessao %s turno %s: STT %d ms, audio %d bytes",
                         self.session.session_id, self.session.turn_id,
-                        int((time.monotonic() - started) * 1000), len(audio))
+                        int((time.monotonic() - started) * 1000), len(audio), extra=PANEL_LOG)
             if not text:
                 logger.info("Sessao %s turno %s: transcricao vazia; retomando escuta",
                             self.session.session_id, self.session.turn_id)
                 self.session.turn_id = uuid4().hex
                 continue
-            result = await self.manager.engine.process_turn(text, self.session, classify_dismissal=True)
+            if opening and discard_opening_transcript(text, self.session):
+                self.session.turn_id = uuid4().hex
+                continue
+            result = await self.manager.engine.process_turn(text, self.session, voice_input=True)
+            if result.status == "ignored":
+                self.session.turn_id = uuid4().hex
+                continue
             if result.status != "complete":
-                raise ESPProtocolError("turn_or_delivery_failed")
-            turns += 1
-            self.turns = turns
+                raise ESPProtocolError("delivery_failed" if result.status == "delivery_failed" else "turn_failed")
+            self.turns += 1
             if result.dismissal:
                 return "completed"
+            self.listen_deadline = None
             self.session.turn_id = uuid4().hex
 
     async def play_text(self, text, engine, worker):
@@ -428,13 +456,17 @@ class ESPConnection:
         except Exception as error:
             code = str(error) if isinstance(error, ESPProtocolError) else "session_failed"
             result = "cancelled" if code == "cancelled" else "error"
-            logger.warning("Sessão %s encerrada: %s", self.session.session_id, code)
+            logger.warning("Sessão %s encerrada: %s", self.session.session_id, code, extra=PANEL_LOG)
         finally:
             self.session.cancelled = True
             for task in (self.reader, self.runner):
                 if task and not task.done():
                     task.cancel()
             await asyncio.gather(self.reader, self.runner, return_exceptions=True)
+            if self.meter_task is not None:
+                if not self.meter_task.done():
+                    self.meter_task.cancel()
+                await asyncio.gather(self.meter_task, return_exceptions=True)
             try:
                 if code:
                     await self.manager.engine.event(self.session, "error", code=code)
@@ -507,6 +539,7 @@ class ESPTransport:
         except Exception as error:
             code = ("busy" if isinstance(error, CapacityBusy) else
                     str(error) if isinstance(error, ESPProtocolError) else "handshake_failed")
+            logger.warning("Sessão de voz ESP32 não iniciada: %s", code, extra=PANEL_LOG)
             try:
                 await asyncio.wait_for(ws.send_json({"protocol_version": 1, "event": "session.error",
                     "payload": {"code": code}}), 2)

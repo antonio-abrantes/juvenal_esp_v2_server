@@ -1,13 +1,13 @@
 """Administração autenticada do catálogo; não expõe executor de comandos."""
 
 import asyncio
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from automation_catalog import ACTIONS, CatalogError
 from config import settings, tool_settings
+from panel_auth import panel_write_allowed
 from tools.registry import ArgumentError, decode_json
 
 
@@ -21,17 +21,8 @@ def create_catalog_router(catalog, authenticated, get_tools):
         if not authenticated(request.headers):
             return JSONResponse({"error": "catalog_unauthorized"}, status_code=401,
                 headers={"WWW-Authenticate": 'Basic realm="Juvenal"'})
-        if write:
-            try:
-                origin = urlsplit(request.headers.get("origin", ""))
-                same_origin = (origin.scheme == request.url.scheme and
-                               origin.netloc == request.headers.get("host") and
-                               not origin.query and not origin.fragment and origin.path in {"", "/"})
-            except ValueError:
-                same_origin = False
-            if (not same_origin or request.headers.get("x-juvenal-catalog") != "1"
-                    or request.headers.get("sec-fetch-site", "same-origin") not in {"same-origin", "none"}):
-                return JSONResponse({"error": "catalog_origin_rejected"}, status_code=403)
+        if write and not panel_write_allowed(request, "x-juvenal-catalog"):
+            return JSONResponse({"error": "catalog_origin_rejected"}, status_code=403)
         return None
 
     async def payload(snapshot=None, error=None):

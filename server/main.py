@@ -10,21 +10,42 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from config import PROJECT_ROOT, settings, esp_settings, hass_settings, number, tts_options
+from config import PROJECT_ROOT, settings, esp_settings, hass_settings, events_settings, number, tts_options
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from conversation import ConversationEngine
+from action_memory import ActionMemory
+from action_memory_api import create_action_memory_router
+from conversation import ConversationEngine, ConversationRuntime
+from conversation_profile import ConversationProfiles
+from conversation_profile_api import create_profile_router
 from automation_catalog import CatalogStore
 from catalog_api import create_catalog_router
+from context_preferences import ContextPreferences
 from legacy_esp import serve_legacy_esp
+from locale_api import create_locale_router
+from locale_preferences import LocalePreferences
 from llm_client import LLMClient
+from llm_profiles import LLMProfiles
+from llm_profiles_api import create_llm_profiles_router
 from response_output import ResponseOutput
 from runtime import CapacityBusy
-from diagnostics import log_text
+from diagnostics import PANEL_LOG, log_text
+from panel_diagnostics import PanelDiagnostics
+from panel_operations_api import create_operations_router
+from panel_settings import effective_settings
 from tools.coordinator import ToolsCoordinator
+from tools.personal_memory import ReminderConfirmation
+from esp_audio import ESPAudio, create_esp_audio_router
 from esp_transport import ESPTransport
+from events_api import EventsAPI
+from event_actions import EventActions
+from device_control import DeviceControl
+from notification_transport import NotificationTransport
+from reminders import Reminders
+from reminders_api import create_reminders_router
+from voice_opening import discard_opening_transcript
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
@@ -38,7 +59,16 @@ tasks = set()
 agent_state = "idle"
 resume_task = None
 catalog = CatalogStore(settings.data_dir)
+locales = LocalePreferences(settings.data_dir)
+context_preferences = ContextPreferences(settings.data_dir, settings.context_ttl)
+profiles = ConversationProfiles(settings.data_dir)
+llm_profiles = LLMProfiles(settings.data_dir)
+action_memory = ActionMemory(settings.data_dir)
+esp_audio = ESPAudio()
+panel_diagnostics = PanelDiagnostics(settings.data_dir)
 esp_transport = None
+events_api = EventsAPI(settings.data_dir, events_settings)
+device_control = DeviceControl(events_api, settings.esp_token)
 
 
 def spawn(coroutine, name):
@@ -47,7 +77,7 @@ def spawn(coroutine, name):
     def finished(item):
         tasks.discard(item)
         if not item.cancelled() and item.exception():
-            logger.warning("Tarefa %s terminou com falha controlada", name)
+            logger.warning("Tarefa %s terminou com falha controlada", name, extra=PANEL_LOG)
     task.add_done_callback(finished)
     return task
 
@@ -55,6 +85,8 @@ def spawn(coroutine, name):
 async def broadcast(event):
     async def send(ws):
         try:
+            if event.get("event") == "esp_input_level" and not can_operate(ws):
+                return
             await asyncio.wait_for(ws.send_json(event), 2)
         except Exception:
             connected_clients.discard(ws)
@@ -122,21 +154,35 @@ async def return_to_idle():
         wake_detector.resume()
 
 
-async def local_listen(session, initial_prompt):
+notifications = NotificationTransport(device_control, admit, return_to_idle)
+event_actions = EventActions(events_api, admit, return_to_idle, action_memory)
+reminders = Reminders(settings.data_dir, lambda: locales.current, events_api, notifications, admit, return_to_idle)
+events_api.delivery_capability = notifications.capability
+events_api.validate_delivery = notifications.validate_delivery
+events_api.action_capability = event_actions.capability
+
+
+async def local_listen(session, initial_prompt, *, opening_deadline=None):
     if transcriber is None or not settings.local_voice_enabled:
         raise RuntimeError("local_voice_unavailable")
     await set_state("listening")
+    wait = min(settings.conversation_timeout, session.remaining)
+    if opening_deadline is not None:
+        wait = min(wait, opening_deadline - asyncio.get_running_loop().time())
+        if wait <= 0:
+            return None
     texts = []
     def partial(text):
-        if not session.cancelled:
+        if opening_deadline is None and not session.cancelled:
             spawn(engine.event(session, "transcript_partial", text=text), "asr-feedback")
     def final(text):
         if not session.cancelled:
             texts.append(text)
-            spawn(engine.event(session, "transcript_final", text=text), "asr-final")
+            if opening_deadline is None:
+                spawn(engine.event(session, "transcript_final", text=text), "asr-final")
     try:
         done = await transcriber.start_session(partial, final, lambda: None,
-            max_wait_for_speech=min(settings.conversation_timeout, session.remaining),
+            max_wait_for_speech=wait,
             initial_prompt=initial_prompt)
         await asyncio.wait_for(done.wait(), min(95, session.remaining))
         if transcriber.last_error:
@@ -147,23 +193,34 @@ async def local_listen(session, initial_prompt):
         await transcriber.stop_session()
 
 
-async def converse(session, listen):
+async def converse(session, listen, *, filter_opening=False):
     turns = 0
     last_text = None
+    opening_deadline = None
     try:
         await engine.event(session, "wake_word")
         await set_state("wake")
         await engine.event(session, "conversation_start")
+        if filter_opening:
+            opening_deadline = asyncio.get_running_loop().time() + settings.conversation_timeout
         while True:
             session.check()
             await set_state("listening")
-            user_text = await listen(session, last_text)
+            opening = filter_opening and turns == 0
+            user_text = (await listen(session, last_text, opening_deadline=opening_deadline)
+                         if opening else await listen(session, last_text))
             if not user_text:
-                if settings.idle_enabled and settings.idle_message:
+                if opening and asyncio.get_running_loop().time() < opening_deadline:
+                    continue
+                if not opening and settings.idle_enabled and settings.idle_message:
                     await engine.announce(settings.idle_message, session)
                 break
+            if opening and discard_opening_transcript(user_text, session):
+                continue
+            result = await engine.process_turn(user_text, session, voice_input=True)
+            if result.status == "ignored":
+                continue
             turns += 1
-            result = await engine.process_turn(user_text, session, classify_dismissal=True)
             if result.status != "complete" or result.dismissal:
                 break
             last_text = user_text
@@ -194,14 +251,28 @@ async def on_wake_word_detected():
         session = await admit("local", "local")
     except CapacityBusy:
         return
-    await converse(session, local_listen)
+    await converse(session, local_listen, filter_opening=settings.voice_opening_filter)
+
+
+def build_profile_runtime(provider, scope):
+    return ConversationRuntime(LLMClient(provider=provider),
+                               ToolsCoordinator(catalog, provider, lambda: locales.current,
+                                                action_memory, profiles, reminders), scope)
+
+
+def context_automation_available():
+    return engine is not None and engine.selected_runtime.tools.hass.context_available("web:operator")
 
 
 @asynccontextmanager
-async def lifespan(app):
+async def server_lifespan():
     global engine, transcriber, wake_detector, esp_transport
+    await asyncio.to_thread(locales.load)
+    await asyncio.to_thread(profiles.load)
+    await asyncio.to_thread(context_preferences.load)
     output = ResponseOutput()
     llm = LLMClient()
+    await asyncio.to_thread(llm_profiles.load, llm.provider, build_profile_runtime)
     if settings.legacy_endpoint:
         logger.warning("Compatibilidade TTS_HA_WEBHOOK_URL ativa: ESP textual, demais entradas locais. "
                        "Migre explicitamente AUDIO_OUTPUT_MODE; nenhum valor secreto será exibido.")
@@ -219,7 +290,8 @@ async def lifespan(app):
                     options["output_device"] = None
             output.engine = await asyncio.to_thread(create_tts_engine, **options)
         except Exception:
-            logger.warning("Motor de saída indisponível; veja dependências/modelo. Sem fallback de destino.")
+            logger.warning("Motor de saída indisponível; veja dependências/modelo. Sem fallback de destino.",
+                           extra=PANEL_LOG)
     if settings.stt_enabled:
         try:
             from transcriber import create_transcriber
@@ -227,11 +299,14 @@ async def lifespan(app):
         except Exception as error:
             logger.warning("STT indisponível (%s): %s; confira ASR_BACKEND, dependências e modelo. "
                            "Sem troca automática de backend; entrada textual continua disponível.",
-                           type(error).__name__, log_text(error, limit=1024))
-    tools = ToolsCoordinator(catalog, llm.provider)
-    engine = ConversationEngine(llm, output, broadcast, set_state, transcriber, tools=tools)
+                           type(error).__name__, log_text(error, limit=1024),
+                           extra={"panel_diagnostic": "STT indisponível. Confira o backend, modelo e dependências."})
+    tools = ToolsCoordinator(catalog, llm.provider, lambda: locales.current, action_memory, profiles, reminders)
+    engine = ConversationEngine(llm, output, broadcast, set_state, transcriber,
+                                tools=tools, locale_preferences=locales, conversation_profiles=profiles,
+                                llm_profiles=llm_profiles, context_preferences=context_preferences)
     esp_transport = ESPTransport(engine, transcriber, admit, return_to_idle)
-    capability = await tools.capability()
+    capability = await engine.selected_runtime.tools.capability()
     logger.info("Consultas internet: %s", capability["internet"])
     logger.info("Home Assistant: habilitado=%s modo=%s exige_catalogo=%s log_conteudo=%s",
                 hass_settings.enabled, hass_settings.mode, hass_settings.require_catalog,
@@ -239,6 +314,7 @@ async def lifespan(app):
     logger.info("Ferramentas: disponíveis=%s motivo=%s",
                 capability["available"], capability["reason"] or "ready")
     try:
+        await action_memory.start()
         if settings.local_voice_enabled and transcriber is not None:
             try:
                 from wake_word import MicroWakeWordDetector
@@ -251,27 +327,46 @@ async def lifespan(app):
                         if not engine.closing else None)
                 wake_detector.start_listening(detected)
             except Exception:
-                logger.warning("Wake local indisponível; início manual continua disponível.")
+                logger.warning("Wake local indisponível; início manual continua disponível.", extra=PANEL_LOG)
+        events_api.start()
+        notifications.start(engine)
+        event_actions.start(engine)
+        await reminders.start(engine)
         logger.info("Juvenal pronto: saída=%s entrada_local=%s stt=%s",
-                    settings.output_mode, settings.local_voice_enabled, transcriber is not None)
+                    settings.output_mode, settings.local_voice_enabled, transcriber is not None,
+                    extra=PANEL_LOG)
         yield
     finally:
         engine.closing = True
+        events_api.closing = True
         if engine.active:
             engine.active.cancelled = True
-        llm.cancel()
-        output.cancel()
-        tools.cancel()
+        engine.cancel()
+        await reminders.close()
+        await event_actions.close()
         try:
             await asyncio.wait_for(esp_transport.shutdown(), 2)
         except TimeoutError:
             logger.warning("Prazo de encerramento das conexões ESP atingido")
+        try:
+            await notifications.close()
+        except Exception:
+            logger.warning("Falha ao encerrar a entrega de avisos")
+        try:
+            await device_control.close()
+        except Exception:
+            logger.warning("Falha ao encerrar o controle de eventos")
+        try:
+            await events_api.close()
+        except Exception:
+            logger.warning("Falha ao encerrar eventos; preservando cleanup da conversa")
         if wake_detector:
             await asyncio.to_thread(wake_detector.stop)
         for task in list(tasks):
             task.cancel()
         if tasks:
             await asyncio.gather(*list(tasks), return_exceptions=True)
+        await action_memory.close()
         if transcriber:
             await transcriber.stop_session()
         for ws in list(connected_clients | device_clients):
@@ -281,27 +376,90 @@ async def lifespan(app):
                 pass
         connected_clients.clear()
         device_clients.clear()
-        logger.info("Juvenal encerrando sem repetir ações ou entregas")
+        logger.info("Juvenal encerrando sem repetir ações ou entregas", extra=PANEL_LOG)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    async with panel_diagnostics.capture(), server_lifespan():
+        yield
+
+
+async def read_panel_settings():
+    output_engine = engine.output.engine if engine else None
+    return await effective_settings(engine, transcriber, {
+        "tts": output_engine is not None or notifications.speech is not None,
+        "output_tts": (output_engine is not None and (settings.output_mode != "esp32"
+                      or hasattr(output_engine, "synthesize_pcm"))),
+        "ha_tts_enabled": hass_settings.availability()[0] and hass_settings.mode == "api"
+                          and bool(settings.esp_token),
+        "event_tts_enabled": events_settings.enabled and bool(settings.esp_token),
+        "events": events_api.capability(),
+        "event_actions_enabled": events_settings.actions_enabled,
+        "esp_control": device_control.online,
+        "esp_voice": bool(device_clients or esp_transport and esp_transport.connections),
+    })
+
+
+def llm_session_status():
+    session = engine.active if engine else None
+    if not session or session.origin in {"notification", "event_action"}:
+        return {"running": None}
+    provider = session.runtime.llm.provider
+    return {"running": {"provider": provider.name, "model": provider.model,
+                        "uses_selection": session.runtime is engine.selected_runtime}}
 
 
 app = FastAPI(title="Juvenal Server", lifespan=lifespan)
 app.include_router(create_catalog_router(
-    catalog, panel_authenticated, lambda: engine.tools if engine else None))
+    catalog, panel_authenticated, lambda: engine.selected_runtime.tools if engine else None))
+app.include_router(create_locale_router(
+    locales, panel_authenticated, lambda: bool(settings.panel_username)))
+app.include_router(create_profile_router(
+    profiles, panel_authenticated, lambda: bool(settings.panel_username)))
+app.include_router(create_llm_profiles_router(
+    llm_profiles, panel_authenticated, lambda: bool(settings.panel_username), llm_session_status))
+app.include_router(create_action_memory_router(
+    action_memory, panel_authenticated, lambda: bool(settings.panel_username)))
+app.include_router(create_reminders_router(
+    reminders, panel_authenticated, lambda: bool(settings.panel_username)))
+app.include_router(create_esp_audio_router(
+    esp_audio, panel_authenticated, lambda: bool(settings.panel_username)))
+app.include_router(create_operations_router(
+    panel_diagnostics, read_panel_settings, panel_authenticated, lambda: bool(settings.panel_username),
+    context_preferences=context_preferences,
+    context_automation_available=context_automation_available))
+app.include_router(events_api.router())
+app.include_router(events_api.panel_router(
+    panel_authenticated, lambda: bool(settings.panel_username), device_control,
+    lambda: bool(engine and (engine.active or engine.workers_busy))))
 frontend_dir = PROJECT_ROOT / "frontend"
 app.mount("/static", StaticFiles(directory=str(frontend_dir)), name="static")
 
 
 @app.get("/")
+@app.get("/automacoes")
+@app.get("/personalidade")
+@app.get("/ias-e-modelos")
+@app.get("/memoria")
+@app.get("/lembretes")
+@app.get("/configuracoes")
+@app.get("/diagnostico")
 async def serve_index(request: Request):
     if not panel_authenticated(request.headers):
         return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Juvenal"'})
-    return FileResponse(frontend_dir / "index.html")
+    return FileResponse(frontend_dir / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/localizacao", include_in_schema=False)
+async def redirect_locale_page():
+    return RedirectResponse("/configuracoes")
 
 
 @app.get("/health")
 async def health():
     output = engine.output if engine else None
-    tool_capability = (await engine.tools.capability() if engine else
+    tool_capability = (await engine.selected_runtime.tools.capability() if engine else
                        {"available": False, "reason": "server_starting", "catalog_valid": False})
     return {"status": "ok" if engine and not engine.closing else "starting",
             "state": agent_state, "llm": engine is not None,
@@ -315,7 +473,8 @@ async def health():
                              "esp_playback": bool(output and output.engine
                                  and hasattr(output.engine, "synthesize_pcm")),
                              "ws_v1": bool(settings.esp_token and transcriber is not None),
-                             "tools": tool_capability}}
+                             "tools": tool_capability, "events": {
+                                 **events_api.capability(), "control": device_control.capability()}}}
 
 
 @app.websocket("/ws")
@@ -326,6 +485,7 @@ async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
     connected_clients.add(ws)
     identity = "web:operator" if can_operate(ws) else "web:" + uuid4().hex
+    reminder_confirmation = ReminderConfirmation()
     control_context = "local" if settings.local_voice_enabled else "web"
     task = None
     await ws.send_json({"event": "connected", "state": agent_state})
@@ -352,6 +512,8 @@ async def websocket_endpoint(ws: WebSocket):
                     if target not in {"local", "web"}:
                         raise ValueError("invalid_context")
                     engine.clear("local" if target == "local" else identity)
+                    if target == "web":
+                        reminder_confirmation.pending = None
                     await ws.send_json({"event": "history_cleared"})
                 elif action == "send_text":
                     text = message.get("text", "")
@@ -360,6 +522,7 @@ async def websocket_endpoint(ws: WebSocket):
                     if len(text.encode("utf-8")) > settings.text_bytes:
                         raise ValueError("input_text_limit")
                     session = await admit("web", identity)
+                    session.reminder_confirmation = reminder_confirmation
                     control_context = "web"
                     task = spawn(text_turn(session, text), "web-text-turn")
                 elif action == "wake":
@@ -378,9 +541,20 @@ async def websocket_endpoint(ws: WebSocket):
         logger.warning("Conexão do painel encerrada")
     finally:
         connected_clients.discard(ws)
+        reminder_confirmation.pending = None
         if task and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+@app.websocket("/ws/esp/control")
+async def websocket_esp_control(ws: WebSocket):
+    await device_control.serve(ws)
+
+
+@app.websocket("/ws/esp/notify")
+async def websocket_esp_notification(ws: WebSocket):
+    await notifications.serve(ws)
 
 
 @app.websocket("/ws/esp")
