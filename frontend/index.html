@@ -35,6 +35,9 @@
       <a href="/memoria" data-route>
         <span class="nav-icon" aria-hidden="true">🗂️</span> Memória
       </a>
+      <a href="/lembretes" data-route>
+        <span class="nav-icon" aria-hidden="true">🔔</span> Lembretes
+      </a>
       <a href="/configuracoes" data-route>
         <span class="nav-icon" aria-hidden="true">⚙️</span> Configurações
       </a>
@@ -346,6 +349,34 @@
         </section>
       </section>
 
+      <section id="reminders-view" class="view" aria-labelledby="reminders-title" hidden>
+        <div class="page-header">
+          <h1 id="reminders-title" tabindex="-1">Lembretes</h1>
+          <button id="reminder-reload" type="button">Atualizar</button>
+        </div>
+        <section class="card" aria-labelledby="reminder-form-title">
+          <h2 id="reminder-form-title">Novo lembrete</h2>
+          <form id="reminder-form" class="profile-form">
+            <fieldset id="reminder-fields" disabled>
+              <label>Texto do lembrete <input id="reminder-text" maxlength="240" required></label>
+              <label>Data e hora <input id="reminder-when" type="datetime-local" step="1" required></label>
+              <p id="reminder-timezone" class="muted"></p>
+              <div class="profile-actions">
+                <button type="submit">Salvar</button>
+                <button id="reminder-cancel" type="button" hidden>Cancelar edição</button>
+              </div>
+            </fieldset>
+          </form>
+        </section>
+        <section class="card" aria-labelledby="reminder-list-title">
+          <h2 id="reminder-list-title">Lembretes cadastrados</h2>
+          <p id="reminder-delivery" class="muted" hidden></p>
+          <p id="reminder-feedback" class="muted operation-feedback" role="status"></p>
+          <p id="reminder-empty" class="muted" hidden>Nenhum lembrete cadastrado.</p>
+          <ul id="reminder-list" class="fact-list"></ul>
+        </section>
+      </section>
+
       <section id="diagnostic-view" class="view" aria-labelledby="diagnostic-title" hidden>
         <div class="page-header">
           <h1 id="diagnostic-title" tabindex="-1">Diagnóstico</h1>
@@ -499,5 +530,6 @@
   <script src="/static/conversation-profile.js"></script>
   <script src="/static/llm-profiles.js"></script>
   <script src="/static/action-memory.js"></script>
+  <script src="/static/reminders.js"></script>
 </body>
 </html>

@@ -232,3 +232,24 @@ class ConversationProfiles:
         persona = asdict(profile.personality)
         return {**asdict(profile), "source": "panel" if any(persona.values()) else "base",
                 "max_facts": MAX_FACTS, "warning": self.warning or None}
+
+    def remember(self, document):
+        fact = Fact.parse(document)
+        for _ in range(2):
+            current = self.current
+            if self.warning:
+                raise OSError("profile_storage_unavailable")
+            existing = next((item for item in current.facts if folded(item.key) == folded(fact.key)), None)
+            if existing is not None:
+                if existing.enabled and existing.detail == fact.detail:
+                    return False
+                raise ProfileError("profile_duplicate_key")
+            proposed = {**asdict(current), "facts": [
+                {**asdict(item), "tags": list(item.tags)} for item in (*current.facts, fact)]}
+            try:
+                self.save(proposed)
+                return True
+            except ProfileError as error:
+                if str(error) != "profile_revision_conflict":
+                    raise
+        raise ProfileError("profile_revision_conflict")

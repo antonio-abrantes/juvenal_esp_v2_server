@@ -21,7 +21,7 @@ Capturas do painel com dados demonstrativos. Clique em uma imagem para ampliar.
 
 ## Estado do projeto
 
-O painel reúne conversa e áudio ao vivo, automações, personalidade, perfis de IA, memória de ações, configurações e diagnóstico. O volume do ESP32 pode ser ajustado com um firmware que já ofereça a API de volume. O ganho ajustável e a restauração do padrão exigem o firmware atualizado. A compilação, a gravação e a validação na placa dessa revisão de áudio ficam para uma etapa posterior.
+O painel reúne conversa e áudio ao vivo, automações, personalidade, perfis de IA, memória de ações, lembretes, configurações e diagnóstico. O volume do ESP32 pode ser ajustado com um firmware que já ofereça a API de volume. O ganho ajustável e a restauração do padrão exigem o firmware atualizado. A compilação, a gravação e a validação na placa dessa revisão de áudio ficam para uma etapa posterior.
 
 **Etapa Home Assistant e persona concluída em 14/11/2026**, por aceite do usuário após informar que a integração passou a funcionar. A entrega inclui dois modos HA, comandos sem cadastro obrigatório, logs de POST e persona breve com interpretação de transcrição imperfeita. O aceite não comprova individualmente todos os modos e cenários de falha; as verificações complementares ficam no [guia HA](docs/home-assistant.md).
 
@@ -197,11 +197,29 @@ O servidor atende na porta `8000` por padrão. Configure `PANEL_USERNAME` e `PAN
 |---|---|
 | **Ao Vivo** (`/`) | Acompanha a conversa e exibe volume, ganho e nível do microfone do ESP32 durante a captura WebSocket. |
 | **Automações** (`/automacoes`) | Seleciona expressões, envia avisos falados ao ESP32, acompanha a entrega e administra o catálogo do Home Assistant. |
-| **Personalidade** (`/personalidade`) | Edita o estilo da conversa e cadastra fatos de referência, com opção de voltar ao prompt padrão. [Guia de personalidade e conhecimento](docs/personalidade-e-conhecimento.md) |
+| **Personalidade** (`/personalidade`) | Edita o estilo da conversa e permite revisar os fatos cadastrados pelo painel ou por voz. [Guia de personalidade e conhecimento](docs/personalidade-e-conhecimento.md) |
 | **IAs e modelos** (`/ias-e-modelos`) | Salva perfis de provedor e modelo, verifica resposta textual e suporte a ferramentas e aplica o perfil na próxima sessão. **Restaurar padrão** retoma o provedor configurado no `.env`. |
 | **Memória** (`/memoria`) | Sugere associações após três execuções distintas, confirmadas pela API direta do Home Assistant para a mesma ação e entidade. As associações aprovadas ajudam a interpretar pedidos futuros. |
+| **Lembretes** (`/lembretes`) | Cria, lista, edita e exclui lembretes pontuais e mostra o estado da entrega. |
 | **Configurações** (`/configuracoes`) | Mostra capacidades, valores efetivos e suas origens. Permite ajustar localidade e fuso e definir a retenção dos diagnósticos. |
 | **Diagnóstico** (`/diagnostico`) | Permite filtrar os registros por período, origem, nível e texto. |
+
+### Guardar fatos por voz e usar lembretes
+
+| O que fazer | Exemplo e resultado |
+|---|---|
+| Guardar um fato | Diga “Lembra que o aniversário da Ana Paula é dia 10 de fevereiro”. O fato aparece em **Personalidade → Conhecimento** e pode ser consultado depois com “Quando é o aniversário da Ana Paula?”. |
+| Agendar um aviso | Diga “Me lembra daqui a dois minutos de desligar o forno” ou informe uma data e um horário. O Juvenal agenda o aviso usando o fuso configurado em **Configurações**. |
+| Listar avisos | Pergunte “Quais são os meus lembretes?”. No painel **Lembretes**, também é possível criar um aviso, editar os agendados e acompanhar a entrega. |
+| Excluir um aviso | Diga “Exclua o lembrete de desligar o forno”. O Juvenal identifica o lembrete e pergunta se você confirma. Responda “sim” na mesma conversa em até 60 segundos. Pelo painel, use **Excluir** e confirme na interface. |
+
+Os avisos usam a saída de áudio já configurada. A agenda local é criada automaticamente em `JUVENAL_DATA_DIR/reminders.sqlite3` e mantém os lembretes entre reinícios.
+
+**Estas funções não acrescentam variáveis de ambiente.** Se a instalação já atende às condições abaixo, basta atualizar o código no servidor e reiniciar o serviço.
+
+- **Painel.** Use as credenciais existentes de `PANEL_USERNAME` e `PANEL_PASSWORD`. Os lembretes criados pelo painel funcionam com a saída configurada mesmo quando as ferramentas do modelo estão desativadas.
+- **Pedidos por voz.** Use `TOOLS_ENABLED=true` e um modelo com suporte confirmado a ferramentas. Para um perfil salvo, habilite ferramentas e use **Testar ferramentas** em **IAs e modelos**. Para o provedor padrão do `.env`, mantenha `LLM_TOOL_CALLING_CONFIRMED=true` e preencha `LLM_TOOL_CALLING_PROVIDER` e `LLM_TOOL_CALLING_MODEL` com o provedor e o modelo efetivos.
+- **Entrega no ESP32.** Com `AUDIO_OUTPUT_MODE=esp32`, o servidor usa as notificações proativas existentes. É preciso ter `EVENTS_ENABLED=true`, `EVENTS_API_KEY` preenchida e `ESP_DEVICE_TOKEN` configurado no servidor e na placa. O ESP32 precisa estar conectado e aceitar avisos falados. Uma instalação que já reproduz avisos pela tela **Automações** usa a mesma configuração.
 
 ### Opções do `.env`
 
@@ -216,7 +234,7 @@ O servidor atende na porta `8000` por padrão. Configure `PANEL_USERNAME` e `PAN
 | `LLM_PROFILE_ALLOWED_ENDPOINTS` | Acrescenta destinos que podem ser selecionados nos perfis de IA. O `.env.example` mostra a sintaxe. |
 | `EVENTS_ENABLED`, `EVENTS_API_KEY` | Habilitam a fila de eventos que atende avisos e expressões. `EVENTS_ACTIONS_ENABLED` habilita separadamente o recebimento de comandos por webhook. |
 | `DIAGNOSTICS_RETENTION_DAYS` | Retenção inicial dos registros técnicos. O ajuste salvo em **Configurações** tem prioridade. |
-| `JUVENAL_DATA_DIR` | Pasta que armazena preferências, perfis, memória, eventos e diagnósticos. O padrão é `data/`. |
+| `JUVENAL_DATA_DIR` | Pasta que armazena preferências, perfis, memória, lembretes, eventos e diagnósticos. O padrão é `data/`. |
 
 ### Arquivos e dados locais
 

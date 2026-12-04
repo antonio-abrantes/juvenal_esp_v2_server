@@ -22,6 +22,7 @@ const routes = {
   "/personalidade": document.getElementById("personality-view"),
   "/ias-e-modelos": document.getElementById("llm-profiles-view"),
   "/memoria": document.getElementById("action-memory-view"),
+  "/lembretes": document.getElementById("reminders-view"),
   "/diagnostico": document.getElementById("diagnostic-view"),
   "/configuracoes": document.getElementById("settings-view"),
 };

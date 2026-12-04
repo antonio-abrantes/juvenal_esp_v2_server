@@ -42,6 +42,8 @@ from events_api import EventsAPI
 from event_actions import EventActions
 from device_control import DeviceControl
 from notification_transport import NotificationTransport
+from reminders import Reminders
+from reminders_api import create_reminders_router
 from voice_opening import discard_opening_transcript
 
 logging.basicConfig(level=logging.INFO,
@@ -153,6 +155,7 @@ async def return_to_idle():
 
 notifications = NotificationTransport(device_control, admit, return_to_idle)
 event_actions = EventActions(events_api, admit, return_to_idle, action_memory)
+reminders = Reminders(settings.data_dir, lambda: locales.current, events_api, notifications, admit, return_to_idle)
 events_api.delivery_capability = notifications.capability
 events_api.validate_delivery = notifications.validate_delivery
 events_api.action_capability = event_actions.capability
@@ -252,7 +255,8 @@ async def on_wake_word_detected():
 
 def build_profile_runtime(provider, scope):
     return ConversationRuntime(LLMClient(provider=provider),
-                               ToolsCoordinator(catalog, provider, lambda: locales.current, action_memory), scope)
+                               ToolsCoordinator(catalog, provider, lambda: locales.current,
+                                                action_memory, profiles, reminders), scope)
 
 
 def context_automation_available():
@@ -296,7 +300,7 @@ async def server_lifespan():
                            "Sem troca automática de backend; entrada textual continua disponível.",
                            type(error).__name__, log_text(error, limit=1024),
                            extra={"panel_diagnostic": "STT indisponível. Confira o backend, modelo e dependências."})
-    tools = ToolsCoordinator(catalog, llm.provider, lambda: locales.current, action_memory)
+    tools = ToolsCoordinator(catalog, llm.provider, lambda: locales.current, action_memory, profiles, reminders)
     engine = ConversationEngine(llm, output, broadcast, set_state, transcriber,
                                 tools=tools, locale_preferences=locales, conversation_profiles=profiles,
                                 llm_profiles=llm_profiles, context_preferences=context_preferences)
@@ -326,6 +330,7 @@ async def server_lifespan():
         events_api.start()
         notifications.start(engine)
         event_actions.start(engine)
+        await reminders.start(engine)
         logger.info("Juvenal pronto: saída=%s entrada_local=%s stt=%s",
                     settings.output_mode, settings.local_voice_enabled, transcriber is not None,
                     extra=PANEL_LOG)
@@ -336,6 +341,7 @@ async def server_lifespan():
         if engine.active:
             engine.active.cancelled = True
         engine.cancel()
+        await reminders.close()
         await event_actions.close()
         try:
             await asyncio.wait_for(esp_transport.shutdown(), 2)
@@ -414,6 +420,8 @@ app.include_router(create_llm_profiles_router(
     llm_profiles, panel_authenticated, lambda: bool(settings.panel_username), llm_session_status))
 app.include_router(create_action_memory_router(
     action_memory, panel_authenticated, lambda: bool(settings.panel_username)))
+app.include_router(create_reminders_router(
+    reminders, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(create_esp_audio_router(
     esp_audio, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(create_operations_router(
@@ -433,6 +441,7 @@ app.mount("/static", StaticFiles(directory=str(frontend_dir)), name="static")
 @app.get("/personalidade")
 @app.get("/ias-e-modelos")
 @app.get("/memoria")
+@app.get("/lembretes")
 @app.get("/configuracoes")
 @app.get("/diagnostico")
 async def serve_index(request: Request):
