@@ -18,22 +18,10 @@ from tools.registry import ArgumentError, ToolResult, decode_json
 logger = logging.getLogger(__name__)
 
 
-COMMAND_PROMPT = """Responda em português do Brasil.
-
-NUNCA questione, explique ou peça confirmação.
-
-SEMPRE execute diretamente o comando solicitado. NUNCA faça perguntas.
-
-Se a entidade já estiver no estado solicitado, informe o estado atual de forma direta.
-
-Caso contrário, informe apenas o que foi feito, em uma frase curta e natural.
-
-Se a execução falhar, informe o erro sem afirmar que executou o comando.
-
-Exemplos:
-- Luz da suíte master ligada.
-- Luz da cozinha já estava desligada.
-- Portão já estava aberto.
+COMMAND_PROMPT = """Use os nomes e aliases das entidades do Home Assistant para interpretar a fala.
+Execute a ação ou consulta diretamente quando a intenção e o alvo forem identificáveis.
+Se o alvo não puder ser identificado, diga qual informação falta para encontrá-lo.
+Responda em português do Brasil, com uma frase curta sobre o resultado real, o estado atual ou o erro.
 
 Mensagem do usuário:
 {command} : EXECUTE"""

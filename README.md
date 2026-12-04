@@ -210,7 +210,7 @@ O servidor atende na porta `8000` por padrão. Configure `PANEL_USERNAME` e `PAN
 | `PANEL_USERNAME`, `PANEL_PASSWORD` | Credenciais do painel do servidor. |
 | `ESP_AUDIO_DEVICE_IP`, `ESP_AUDIO_USERNAME`, `ESP_AUDIO_PASSWORD` | IPv4 privado do ESP32 e credenciais do painel local da placa. O servidor precisa alcançar o ESP32 na porta `80`. [Guia de áudio do ESP32](docs/esp32-websocket-mic.md#áudio-no-ao-vivo) |
 | `JUVENAL_TIMEZONE`, `WEATHER_DEFAULT_LOCATION` | Fuso IANA e localidade de base, por exemplo `America/Sao_Paulo` e `Sousa, PB, Brasil`. A tela **Configurações** permite sobrescrever esses valores e restaurar o padrão. |
-| `VOICE_OPENING_FILTER_ENABLED` | `true` por padrão. Avalia a primeira fala após a ativação por voz e libera a conversa após um pedido válido. |
+| `VOICE_OPENING_FILTER_ENABLED` | `true` por padrão. Na abertura por voz, descarta eco isolado da palavra de ativação e marcadores de ruído. Perguntas e falas curtas seguem para a conversa. |
 | `CONVERSATION_IDLE_TIMEOUT_SECONDS` | Tempo de espera por nova fala durante a conversa com o ESP32. |
 | `LLM_PROFILES_REQUIRE_HTTPS` | `false` por padrão, com administração por HTTP ou HTTPS. Use `true` para exigir HTTPS nos perfis. |
 | `LLM_PROFILE_ALLOWED_ENDPOINTS` | Acrescenta destinos que podem ser selecionados nos perfis de IA. O `.env.example` mostra a sintaxe. |

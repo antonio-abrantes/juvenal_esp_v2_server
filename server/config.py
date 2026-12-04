@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+MAX_CONTEXT_TTL_SECONDS = 7 * 24 * 60 * 60
 ENV_FILE = Path(os.getenv("JUVENAL_ENV_FILE", str(PROJECT_ROOT / ".env"))).expanduser()
 if not ENV_FILE.is_absolute():
     ENV_FILE = PROJECT_ROOT / ENV_FILE
@@ -196,7 +197,7 @@ class Settings:
             wake_model=project_path(os.getenv("WAKE_WORD_MODEL", "models/juvehnal.tflite")),
             history_messages=integer("CONTEXT_MAX_MESSAGES", 20, 100, 2),
             history_bytes=integer("CONTEXT_MAX_BYTES", 65536, 1048576, 1024),
-            context_ttl=number("CONTEXT_TTL_SECONDS", 1800, 86400),
+            context_ttl=number("CONTEXT_TTL_SECONDS", 1800, MAX_CONTEXT_TTL_SECONDS),
             max_contexts=integer("CONTEXT_MAX_COUNT", 8, 64),
             text_bytes=integer("RESPONSE_MAX_BYTES", 32768, 131072, 256),
             token_queue_bytes=integer("TOKEN_QUEUE_MAX_BYTES", 65536, 262144, 1024),

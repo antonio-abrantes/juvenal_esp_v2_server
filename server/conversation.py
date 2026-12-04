@@ -10,11 +10,12 @@ from uuid import uuid4
 
 from config import settings, tool_settings
 from diagnostics import PANEL_LOG, log_text
-from dismissal_checker import is_dismissal
+from light_context import RecentLights
 from llm_client import LLMError
 from locale_preferences import ServerLocale
 from runtime import CapacityBusy
 from tools.registry import ToolCall, ToolResult
+from voice_opening import BACKGROUND_SPEECH, END_LISTENING, VOICE_CONTROL_RESPONSES, VOICE_INSTRUCTIONS
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,9 @@ class ConversationContext:
     history: list = field(default_factory=list)
     updated: float = field(default_factory=time.monotonic)
     pending_action: object = None
+    retention_seconds: float = settings.context_ttl
+    automation_context: bool = False
+    lights: RecentLights | None = None
 
     def commit(self, user, assistant):
         self.commit_messages([{"role": "user", "content": user},
@@ -97,7 +101,7 @@ class ConversationRuntime:
 
 class ConversationEngine:
     def __init__(self, llm, output, emit, set_state, transcriber=None, tools=None, *,
-                 locale_preferences, conversation_profiles=None, llm_profiles=None):
+                 locale_preferences, conversation_profiles=None, llm_profiles=None, context_preferences=None):
         self.llm, self.output = llm, output
         self.emit, self.set_state = emit, set_state
         self.transcriber = transcriber
@@ -105,6 +109,7 @@ class ConversationEngine:
         self.locale_preferences = locale_preferences
         self.conversation_profiles = conversation_profiles
         self.llm_profiles = llm_profiles
+        self.context_preferences = context_preferences
         self.base_runtime = ConversationRuntime(llm, tools)
         self._last_runtime = self.base_runtime
         self._context_scope = self.base_runtime.scope
@@ -133,19 +138,31 @@ class ConversationEngine:
         if runtime.scope != self._context_scope:
             for context in self.contexts.values():
                 context.pending_action = None
+                context.lights = None
             self._context_scope = runtime.scope
         self._last_runtime = runtime
         context_key = (runtime.scope, identity)
+        automation_context = bool(runtime.tools and runtime.tools.hass.context_available(identity))
+        automation_retention = (self.context_preferences.effective(True)
+                                if self.context_preferences else settings.context_ttl)
+        retention = automation_retention if automation_context else settings.context_ttl
         now = time.monotonic()
-        for key in list(self.contexts):
-            if now - self.contexts[key].updated >= settings.context_ttl:
+        for key, previous in tuple(self.contexts.items()):
+            limit = retention if key == context_key else (
+                automation_retention if previous.automation_context else settings.context_ttl)
+            if now - previous.updated >= min(previous.retention_seconds, limit):
                 del self.contexts[key]
+            else:
+                previous.retention_seconds = limit
         if context_key not in self.contexts:
             while len(self.contexts) >= settings.max_contexts:
                 self.contexts.popitem(last=False)
             self.contexts[context_key] = ConversationContext()
         context = self.contexts[context_key]
-        context.updated = now
+        context.retention_seconds = retention
+        context.automation_context = automation_context
+        if not automation_context:
+            context.lights = None
         self.contexts.move_to_end(context_key)
         self.active = Interaction(origin, context, self.locale_preferences.current,
                                   identity=identity, runtime=runtime)
@@ -200,7 +217,7 @@ class ConversationEngine:
             result.http_status if result.http_status is not None else "none",
             elapsed_ms if elapsed_ms is not None else "n/a", extra=PANEL_LOG)
 
-    async def process_turn(self, text, session, classify_dismissal=False):
+    async def process_turn(self, text, session, *, voice_input=False):
         session.check()
         tools = (session.runtime or self.base_runtime).tools
         text = text.strip()
@@ -218,19 +235,33 @@ class ConversationEngine:
             label = "Entrada textual" if session.origin == "web" else "Transcrição reconhecida"
             logger.info("Turno %s: %s: %s", session.turn_id, label,
                         log_text(text, settings.text_bytes))
-        await self.event(session, "user_message", text=text)
-        if classify_dismissal and is_dismissal(text):
-            session.context.pending_action = None
-            return TurnResult("complete", dismissal=True)
         await self.set_state("processing")
-        await self.event(session, "assistant_start")
-        response = ""
+        reply_started = False
+
+        async def begin_reply():
+            nonlocal reply_started
+            if not reply_started:
+                reply_started = True
+                await self.event(session, "user_message", text=text)
+                await self.event(session, "assistant_start")
+
+        if not voice_input:
+            await begin_reply()
         trace = [{"role": "user", "content": text}]
         try:
-            response = await self._generate_response(text, session, trace)
+            response = await self._generate_response(text, session, trace, begin_reply, voice_input)
+            session.check()
+            if not reply_started and response == BACKGROUND_SPEECH:
+                logger.info("Turno %s: fala ambiente descartada; retomando escuta.",
+                            session.turn_id, extra=PANEL_LOG)
+                return TurnResult("ignored")
+            if not reply_started and response == END_LISTENING:
+                session.context.pending_action = None
+                await self.event(session, "user_message", text=text)
+                logger.info("Turno %s: encerramento da escuta solicitado", session.turn_id, extra=PANEL_LOG)
+                return TurnResult("complete", dismissal=True)
             if not response.strip() or len(response.encode("utf-8")) > settings.text_bytes:
                 raise LLMError("response_limit_or_empty")
-            session.check()
         except asyncio.CancelledError:
             session.context.pending_action = None
             self._preserve_interrupted_trace(session, trace)
@@ -240,6 +271,7 @@ class ConversationEngine:
             had_tools = self._preserve_interrupted_trace(session, trace)
             code = str(exc) if isinstance(exc, LLMError) else "conversation_failed"
             logger.warning("Turno %s falhou: %s", session.turn_id, code, extra=PANEL_LOG)
+            await begin_reply()
             await self.event(session, "assistant_end", status="failed")
             await self.event(session, "error", code=code)
             # Resposta parcial nunca é sintetizada nem enviada ao endpoint.
@@ -248,7 +280,9 @@ class ConversationEngine:
                            "Não vou repetir ações; o resultado disponível ficou registrado."
                            if had_tools else
                            "Desculpe, não consegui concluir sua resposta. Pode tentar novamente?")
-                await self.announce(message, session)
+                delivery = await self.announce(message, session)
+                if session.esp_link is not None:
+                    return TurnResult("complete" if delivery.status == "delivered" else "delivery_failed")
             return TurnResult("failed")
         trace.append({"role": "assistant", "content": response})
         session.context.commit_messages(trace)
@@ -293,7 +327,14 @@ class ConversationEngine:
                     result = ToolResult("denied", "batch_stopped",
                                         "Outra ação desta rodada precisa de atenção; nada foi enviado.")
                 else:
-                    result = await tools.registry.execute(call, session)
+                    try:
+                        result = await tools.registry.execute(call, session)
+                    except asyncio.CancelledError:
+                        if call.name == "home_assistant" and session.context.lights is not None:
+                            tools.hass.observe_light_result(ToolResult("unknown", "tool_interrupted", ""), session)
+                        raise
+                if call.name == "home_assistant" and session.context.automation_context:
+                    tools.hass.observe_light_result(result, session)
                 results.append(result)
                 trace.append({"role": "tool", "tool_call_id": call.call_id,
                               "content": result.content()})
@@ -309,21 +350,25 @@ class ConversationEngine:
                         "Espera interrompida; não repetir a ação.").content()})
         return results
 
-    async def _generate_response(self, text, session, trace):
+    async def _generate_response(self, text, session, trace, begin_reply, voice_input):
         runtime = session.runtime or self.base_runtime
         tools = runtime.tools
         session.internet_evidence = False
         if tools and session.context.pending_action is not None:
+            await begin_reply()
             pending = session.context.pending_action
             call = ToolCall("confirm_" + uuid4().hex, "home_assistant", pending.arguments)
             trace.append({"role": "assistant", "content": None, "tool_calls": [call.message()]})
             try:
                 result = await tools.consume_confirmation(text, session)
             except BaseException:
-                trace.append({"role": "tool", "tool_call_id": call.call_id, "content":
-                    ToolResult("unknown", "confirmation_interrupted",
-                               "Confirmação interrompida; não repetir.").content()})
+                interrupted = ToolResult("unknown", "confirmation_interrupted", "Confirmação interrompida; não repetir.")
+                if session.context.lights is not None:
+                    tools.hass.observe_light_result(interrupted, session)
+                trace.append({"role": "tool", "tool_call_id": call.call_id, "content": interrupted.content()})
                 raise
+            if session.context.automation_context:
+                tools.hass.observe_light_result(result, session)
             trace.append({"role": "tool", "tool_call_id": call.call_id, "content": result.content()})
             await self.event(session, "tool_result", name="home_assistant",
                              status=result.status, code=result.code)
@@ -350,6 +395,7 @@ class ConversationEngine:
                 model_text = f"Pedido atual:\n{text}\n\nContexto cadastrado (JSON):\n{facts}"
         for round_index in range(tool_settings.max_rounds + 1):
             session.check()
+            can_control_voice = voice_input and round_index == 0
             can_call = round_index < tool_settings.max_rounds and call_count < tool_settings.max_calls
             action_text = text if can_call else ""
             schemas, instructions, revision = (await tools.offer(session, action_text) if tools
@@ -360,26 +406,31 @@ class ConversationEngine:
             session.catalog_revision = revision
             reply, response = {}, ""
             messages = [*session.context.history, {"role": "user", "content": model_text}, *trace[1:]]
+            voice_policy = "\n" + VOICE_INSTRUCTIONS if can_control_voice else ""
             stream = runtime.llm.chat(model_text, timeout=session.remaining,
                 messages=messages, tool_schemas=schemas,
-                instructions=style + instructions + clock, reply=reply, local_now=local_now)
+                instructions=style + instructions + clock + voice_policy, reply=reply, local_now=local_now)
             try:
                 async for token in stream:
                     session.check()
                     response += token
                     # Com tools, aguardar conclusão para não anunciar uma ação ainda não executada.
-                    if not schemas:
+                    if not schemas and not can_control_voice:
                         await self.event(session, "assistant_token", token=token)
             finally:
                 await stream.aclose()
+            if can_control_voice and response.strip() in VOICE_CONTROL_RESPONSES:
+                return response.strip()
             calls = reply.get("tool_calls", [])
             if not calls:
-                if schemas:
+                await begin_reply()
+                if schemas or can_control_voice:
                     await self.event(session, "assistant_token", token=response)
                 return response
             if (not tools or not schemas or len(calls) + call_count > tool_settings.max_calls
                     or any(call.call_id in call_ids for call in calls)):
                 raise LLMError("tool_call_limit_or_duplicate")
+            await begin_reply()
             call_count += len(calls)
             call_ids.update(call.call_id for call in calls)
             results = await self._batch(calls, session, trace)

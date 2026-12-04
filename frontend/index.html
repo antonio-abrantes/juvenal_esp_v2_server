@@ -439,6 +439,30 @@
             <p id="locale-feedback" role="status"></p>
           </form>
         </section>
+        <section class="card" aria-labelledby="context-retention-title">
+          <h2 id="context-retention-title">Contexto da conversa</h2>
+          <p class="muted">Define por quanto tempo o Juvenal pode retomar o histórico entre conversas com automações ativas.</p>
+          <form id="context-retention">
+            <fieldset id="context-retention-fields" class="retention-fields" disabled>
+              <label for="context-retention-value">Duração
+                <input id="context-retention-value" type="number" min="0" step="any" required>
+              </label>
+              <label for="context-retention-unit">Unidade
+                <select id="context-retention-unit">
+                  <option value="60">Minutos</option>
+                  <option value="3600">Horas</option>
+                  <option value="86400">Dias</option>
+                </select>
+              </label>
+              <div class="locale-actions">
+                <button class="primary" type="submit">Salvar retenção</button>
+                <button id="context-retention-restore" type="button">Restaurar padrão</button>
+              </div>
+            </fieldset>
+          </form>
+          <p id="context-retention-source" class="muted"></p>
+          <p id="context-retention-feedback" class="muted operation-feedback" role="status"></p>
+        </section>
         <section class="card" aria-labelledby="effective-settings-title">
           <h2 id="effective-settings-title">Configuração efetiva</h2>
           <p id="effective-settings-feedback" class="muted operation-feedback" role="status"></p>
@@ -470,6 +494,7 @@
   <script src="/static/catalog.js"></script>
   <script src="/static/panel-events.js"></script>
   <script src="/static/locale.js"></script>
+  <script src="/static/context-retention.js"></script>
   <script src="/static/panel-operations.js"></script>
   <script src="/static/conversation-profile.js"></script>
   <script src="/static/llm-profiles.js"></script>

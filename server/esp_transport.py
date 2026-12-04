@@ -16,7 +16,7 @@ from config import settings, esp_settings
 from diagnostics import PANEL_LOG
 from runtime import CapacityBusy
 from tools.registry import ArgumentError, decode_json
-from voice_opening import voice_opening
+from voice_opening import discard_opening_transcript
 
 logger = logging.getLogger(__name__)
 FORMAT = {"sample_rate": 16000, "channels": 1, "sample_format": "s16le"}
@@ -60,7 +60,7 @@ class ESPConnection:
         self.listen_ready = self.speech_started = self.speech_reported = False
         self.input_stopping = False
         self.idle_deadline = self.capture_deadline = self.speech_start_bytes = None
-        self.opening_deadline = None
+        self.listen_deadline = None
         self.output_active = self.output_end_sent = False
         self.sent_bytes = self.consumed_bytes = 0
         self.credit = asyncio.Event()
@@ -136,11 +136,9 @@ class ESPConnection:
                 if not self.receiving or self.listen_ready or payload:
                     raise ESPProtocolError("invalid_input_ready")
                 self.listen_ready = True
-                self.idle_deadline = time.monotonic() + settings.conversation_idle_timeout
-                if settings.voice_opening_filter and self.turns == 0:
-                    if self.opening_deadline is None:
-                        self.opening_deadline = self.idle_deadline
-                    self.idle_deadline = self.opening_deadline
+                if self.listen_deadline is None:
+                    self.listen_deadline = time.monotonic() + settings.conversation_idle_timeout
+                self.idle_deadline = self.listen_deadline
                 self.enqueue("ready", payload)
                 logger.info("Sessao %s turno %s: escuta pronta; inatividade=%.2fs",
                             self.session.session_id, self.session.turn_id,
@@ -321,7 +319,7 @@ class ESPConnection:
         while True:
             self.session.check()
             opening = settings.voice_opening_filter and self.turns == 0
-            if opening and self.opening_deadline is not None and time.monotonic() >= self.opening_deadline:
+            if self.listen_deadline is not None and time.monotonic() >= self.listen_deadline:
                 return "inactivity"
             self.waiting_input = True
             self.listen_ready = self.speech_started = self.speech_reported = False
@@ -357,19 +355,19 @@ class ESPConnection:
                             self.session.session_id, self.session.turn_id)
                 self.session.turn_id = uuid4().hex
                 continue
-            if opening:
-                decision = voice_opening(text, self.session)
-                if decision == "wait":
-                    self.session.turn_id = uuid4().hex
-                    continue
-                if decision == "ignore":
-                    return "completed"
-            result = await self.manager.engine.process_turn(text, self.session, classify_dismissal=True)
+            if opening and discard_opening_transcript(text, self.session):
+                self.session.turn_id = uuid4().hex
+                continue
+            result = await self.manager.engine.process_turn(text, self.session, voice_input=True)
+            if result.status == "ignored":
+                self.session.turn_id = uuid4().hex
+                continue
             if result.status != "complete":
-                raise ESPProtocolError("turn_or_delivery_failed")
+                raise ESPProtocolError("delivery_failed" if result.status == "delivery_failed" else "turn_failed")
             self.turns += 1
             if result.dismissal:
                 return "completed"
+            self.listen_deadline = None
             self.session.turn_id = uuid4().hex
 
     async def play_text(self, text, engine, worker):
@@ -541,6 +539,7 @@ class ESPTransport:
         except Exception as error:
             code = ("busy" if isinstance(error, CapacityBusy) else
                     str(error) if isinstance(error, ESPProtocolError) else "handshake_failed")
+            logger.warning("Sessão de voz ESP32 não iniciada: %s", code, extra=PANEL_LOG)
             try:
                 await asyncio.wait_for(ws.send_json({"protocol_version": 1, "event": "session.error",
                     "payload": {"code": code}}), 2)

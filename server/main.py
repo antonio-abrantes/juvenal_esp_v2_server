@@ -22,6 +22,7 @@ from conversation_profile import ConversationProfiles
 from conversation_profile_api import create_profile_router
 from automation_catalog import CatalogStore
 from catalog_api import create_catalog_router
+from context_preferences import ContextPreferences
 from legacy_esp import serve_legacy_esp
 from locale_api import create_locale_router
 from locale_preferences import LocalePreferences
@@ -41,7 +42,7 @@ from events_api import EventsAPI
 from event_actions import EventActions
 from device_control import DeviceControl
 from notification_transport import NotificationTransport
-from voice_opening import voice_opening
+from voice_opening import discard_opening_transcript
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
@@ -56,6 +57,7 @@ agent_state = "idle"
 resume_task = None
 catalog = CatalogStore(settings.data_dir)
 locales = LocalePreferences(settings.data_dir)
+context_preferences = ContextPreferences(settings.data_dir, settings.context_ttl)
 profiles = ConversationProfiles(settings.data_dir)
 llm_profiles = LLMProfiles(settings.data_dir)
 action_memory = ActionMemory(settings.data_dir)
@@ -209,14 +211,12 @@ async def converse(session, listen, *, filter_opening=False):
                 if not opening and settings.idle_enabled and settings.idle_message:
                     await engine.announce(settings.idle_message, session)
                 break
-            if opening:
-                decision = voice_opening(user_text, session)
-                if decision == "wait":
-                    continue
-                if decision == "ignore":
-                    break
+            if opening and discard_opening_transcript(user_text, session):
+                continue
+            result = await engine.process_turn(user_text, session, voice_input=True)
+            if result.status == "ignored":
+                continue
             turns += 1
-            result = await engine.process_turn(user_text, session, classify_dismissal=True)
             if result.status != "complete" or result.dismissal:
                 break
             last_text = user_text
@@ -255,11 +255,16 @@ def build_profile_runtime(provider, scope):
                                ToolsCoordinator(catalog, provider, lambda: locales.current, action_memory), scope)
 
 
+def context_automation_available():
+    return engine is not None and engine.selected_runtime.tools.hass.context_available("web:operator")
+
+
 @asynccontextmanager
 async def server_lifespan():
     global engine, transcriber, wake_detector, esp_transport
     await asyncio.to_thread(locales.load)
     await asyncio.to_thread(profiles.load)
+    await asyncio.to_thread(context_preferences.load)
     output = ResponseOutput()
     llm = LLMClient()
     await asyncio.to_thread(llm_profiles.load, llm.provider, build_profile_runtime)
@@ -294,7 +299,7 @@ async def server_lifespan():
     tools = ToolsCoordinator(catalog, llm.provider, lambda: locales.current, action_memory)
     engine = ConversationEngine(llm, output, broadcast, set_state, transcriber,
                                 tools=tools, locale_preferences=locales, conversation_profiles=profiles,
-                                llm_profiles=llm_profiles)
+                                llm_profiles=llm_profiles, context_preferences=context_preferences)
     esp_transport = ESPTransport(engine, transcriber, admit, return_to_idle)
     capability = await engine.selected_runtime.tools.capability()
     logger.info("Consultas internet: %s", capability["internet"])
@@ -412,7 +417,9 @@ app.include_router(create_action_memory_router(
 app.include_router(create_esp_audio_router(
     esp_audio, panel_authenticated, lambda: bool(settings.panel_username)))
 app.include_router(create_operations_router(
-    panel_diagnostics, read_panel_settings, panel_authenticated, lambda: bool(settings.panel_username)))
+    panel_diagnostics, read_panel_settings, panel_authenticated, lambda: bool(settings.panel_username),
+    context_preferences=context_preferences,
+    context_automation_available=context_automation_available))
 app.include_router(events_api.router())
 app.include_router(events_api.panel_router(
     panel_authenticated, lambda: bool(settings.panel_username), device_control,
