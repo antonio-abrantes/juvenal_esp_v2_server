@@ -7,7 +7,6 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from uuid import uuid4
-from tools.personal_memory import REMINDERS, SAVE_FACT
 
 from config import settings, tool_settings
 from diagnostics import PANEL_LOG, log_text
@@ -15,6 +14,7 @@ from light_context import RecentLights
 from llm_client import LLMError
 from locale_preferences import ServerLocale
 from runtime import CapacityBusy
+from tools.personal_memory import REMINDERS, SAVE_FACT, ReminderConfirmation
 from tools.registry import ToolCall, ToolResult
 from voice_opening import BACKGROUND_SPEECH, END_LISTENING, VOICE_CONTROL_RESPONSES, VOICE_INSTRUCTIONS
 
@@ -27,7 +27,6 @@ class ConversationContext:
     history: list = field(default_factory=list)
     updated: float = field(default_factory=time.monotonic)
     pending_action: object = None
-    pending_reminder: object = None
     retention_seconds: float = settings.context_ttl
     automation_context: bool = False
     lights: RecentLights | None = None
@@ -66,6 +65,7 @@ class Interaction:
     hass_http_status: int | None = None
     internet_evidence: bool = False
     runtime: object = None
+    reminder_confirmation: ReminderConfirmation = field(default_factory=ReminderConfirmation)
 
     @property
     def remaining(self):
@@ -140,7 +140,6 @@ class ConversationEngine:
         if runtime.scope != self._context_scope:
             for context in self.contexts.values():
                 context.pending_action = None
-                context.pending_reminder = None
                 context.lights = None
             self._context_scope = runtime.scope
         self._last_runtime = runtime
@@ -179,6 +178,8 @@ class ConversationEngine:
 
     def release(self, session):
         session.cancelled = True
+        if session.origin != "web":
+            session.reminder_confirmation.pending = None
         pending = session.context.pending_action
         if pending is not None and not pending.delivered:
             session.context.pending_action = None
@@ -251,7 +252,8 @@ class ConversationEngine:
         if not voice_input:
             await begin_reply()
         trace = [{"role": "user", "content": text}]
-        prior_reminder = session.context.pending_reminder
+        confirmation = session.reminder_confirmation
+        prior_reminder = confirmation.pending
         try:
             response = await self._generate_response(text, session, trace, begin_reply, voice_input)
             session.check()
@@ -261,7 +263,7 @@ class ConversationEngine:
                 return TurnResult("ignored")
             if not reply_started and response == END_LISTENING:
                 session.context.pending_action = None
-                session.context.pending_reminder = None
+                confirmation.pending = None
                 await self.event(session, "user_message", text=text)
                 logger.info("Turno %s: encerramento da escuta solicitado", session.turn_id, extra=PANEL_LOG)
                 return TurnResult("complete", dismissal=True)
@@ -269,12 +271,12 @@ class ConversationEngine:
                 raise LLMError("response_limit_or_empty")
         except asyncio.CancelledError:
             session.context.pending_action = None
-            session.context.pending_reminder = None
+            confirmation.pending = None
             self._preserve_interrupted_trace(session, trace)
             raise
         except Exception as exc:
             session.context.pending_action = None
-            session.context.pending_reminder = None
+            confirmation.pending = None
             had_tools = self._preserve_interrupted_trace(session, trace)
             code = str(exc) if isinstance(exc, LLMError) else "conversation_failed"
             logger.warning("Turno %s falhou: %s", session.turn_id, code, extra=PANEL_LOG)
@@ -291,8 +293,8 @@ class ConversationEngine:
                 if session.esp_link is not None:
                     return TurnResult("complete" if delivery.status == "delivered" else "delivery_failed")
             return TurnResult("failed")
-        if session.context.pending_reminder is prior_reminder:
-            session.context.pending_reminder = None
+        if confirmation.pending is prior_reminder:
+            confirmation.pending = None
         trace.append({"role": "assistant", "content": response})
         session.context.commit_messages(trace)
         logger.info("Turno %s: resposta concluída em %d ms", session.turn_id,
@@ -305,13 +307,16 @@ class ConversationEngine:
             delivery = await self.output.deliver_response(response, session)
         except BaseException:
             session.context.pending_action = None
-            session.context.pending_reminder = None
+            confirmation.pending = None
             raise
         if not delivery.ok:
             session.context.pending_action = None
-            session.context.pending_reminder = None
         elif tools:
             tools.confirmation_delivered(session)
+        if tools and (delivery.ok or session.origin == "web"):
+            tools.personal.confirmation_delivered(session)
+        else:
+            confirmation.pending = None
         await self.event(session, "delivery_result", status=delivery.status, mode=delivery.mode,
                          error=delivery.error, http_status=delivery.http_status)
         self._log_delivery(session, delivery, int((time.monotonic() - delivery_started) * 1000))
@@ -365,7 +370,7 @@ class ConversationEngine:
         runtime = session.runtime or self.base_runtime
         tools = runtime.tools
         session.internet_evidence = False
-        if tools and session.context.pending_reminder is not None:
+        if tools and session.reminder_confirmation.pending is not None:
             confirmation = await tools.personal.confirm(text, session)
             if confirmation is not None:
                 await begin_reply()

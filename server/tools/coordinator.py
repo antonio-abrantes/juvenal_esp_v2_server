@@ -32,7 +32,6 @@ class ToolsCoordinator:
 
     def confirmation_delivered(self, session):
         self.hass.confirmation_delivered(session)
-        self.personal.confirmation_delivered(session)
 
     async def consume_confirmation(self, text, session):
         return await self.hass.consume_confirmation(text, session)

@@ -36,6 +36,7 @@ from panel_diagnostics import PanelDiagnostics
 from panel_operations_api import create_operations_router
 from panel_settings import effective_settings
 from tools.coordinator import ToolsCoordinator
+from tools.personal_memory import ReminderConfirmation
 from esp_audio import ESPAudio, create_esp_audio_router
 from esp_transport import ESPTransport
 from events_api import EventsAPI
@@ -484,6 +485,7 @@ async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
     connected_clients.add(ws)
     identity = "web:operator" if can_operate(ws) else "web:" + uuid4().hex
+    reminder_confirmation = ReminderConfirmation()
     control_context = "local" if settings.local_voice_enabled else "web"
     task = None
     await ws.send_json({"event": "connected", "state": agent_state})
@@ -510,6 +512,8 @@ async def websocket_endpoint(ws: WebSocket):
                     if target not in {"local", "web"}:
                         raise ValueError("invalid_context")
                     engine.clear("local" if target == "local" else identity)
+                    if target == "web":
+                        reminder_confirmation.pending = None
                     await ws.send_json({"event": "history_cleared"})
                 elif action == "send_text":
                     text = message.get("text", "")
@@ -518,6 +522,7 @@ async def websocket_endpoint(ws: WebSocket):
                     if len(text.encode("utf-8")) > settings.text_bytes:
                         raise ValueError("input_text_limit")
                     session = await admit("web", identity)
+                    session.reminder_confirmation = reminder_confirmation
                     control_context = "web"
                     task = spawn(text_turn(session, text), "web-text-turn")
                 elif action == "wake":
@@ -536,6 +541,7 @@ async def websocket_endpoint(ws: WebSocket):
         logger.warning("Conexão do painel encerrada")
     finally:
         connected_clients.discard(ws)
+        reminder_confirmation.pending = None
         if task and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

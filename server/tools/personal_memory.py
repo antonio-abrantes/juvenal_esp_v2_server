@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from config import settings
-from conversation_profile import ProfileError, folded
+from conversation_profile import ProfileError, folded, terms
 from providers import tool_calling_capability
 from reminders import ReminderError
 from tools.registry import ToolDefinition, ToolResult
@@ -61,7 +61,30 @@ class ReminderDeletion:
     revision: str
     status: str
     turn_id: str
+    runtime_scope: str
     expires: float = 0
+
+
+@dataclass
+class ReminderConfirmation:
+    pending: ReminderDeletion | None = None
+
+
+def _similar_word(word, candidate):
+    prefix = max(4, max(len(word), len(candidate)) - 3)
+    return min(len(word), len(candidate)) > prefix and word[:prefix] == candidate[:prefix]
+
+
+def _matches_subject(query, requested_terms, text):
+    subject = folded(text)
+    if f" {query} " in f" {subject} ":
+        return True
+    saved_terms = terms(subject)
+    # Exigir ao menos um termo exato antes de aceitar variações nas terminações.
+    return bool(requested_terms & saved_terms) and all(
+        any(_similar_word(word, candidate) for candidate in saved_terms)
+        for word in requested_terms - saved_terms
+    )
 
 
 class PersonalMemoryTools:
@@ -81,7 +104,7 @@ class PersonalMemoryTools:
             self.save_fact, lambda session: self.permitted(session) and not self.profiles.warning))
         registry.register(ToolDefinition(REMINDERS, "Cria, lista ou propõe excluir um lembrete.",
             _object({"operation": {"type": "string", "enum": ["criar", "listar", "solicitar_exclusao"]},
-                     "text": _string(240, "Texto ou descrição do lembrete procurado"),
+                     "text": _string(240, "Texto do aviso ao criar ou apenas o assunto ao buscar"),
                      "when": _string(32, "Data e hora ISO 8601, com T"),
                      "day": _string(10, "Data YYYY-MM-DD para filtrar"),
                      "delay_seconds": {"type": "integer", "minimum": 1, "maximum": 315360000}},
@@ -117,6 +140,7 @@ class PersonalMemoryTools:
     async def select(self, args, session):
         listing = args["operation"] == "listar"
         query = folded(args.get("text", ""))
+        requested_terms = terms(query)
         try:
             day = date.fromisoformat(args["day"]) if "day" in args else None
         except ValueError:
@@ -126,9 +150,9 @@ class PersonalMemoryTools:
             return ToolResult("denied", "reminder_target_missing", "Qual lembrete você quer excluir?")
         candidates = [item for item in await self.reminders.list()
                       if (not listing or item["status"] in {"scheduled", "sending"})
-                      and (not query or query in folded(item["text"]))
                       and (day is None or self.reminders.local_date(item["due_at"]).date() == day)
-                      and (when is None or item["due_at"] // 60 == when)]
+                      and (when is None or item["due_at"] // 60 == when)
+                      and (not query or _matches_subject(query, requested_terms, item["text"]))]
         if not candidates:
             return ToolResult("success", "reminder_not_found", "Não encontrei um lembrete com essa descrição.")
         descriptions = []
@@ -147,28 +171,29 @@ class PersonalMemoryTools:
         item = candidates[0]
         if item["status"] == "sending":
             return ToolResult("denied", "reminder_sending", "Esse lembrete está em entrega. Aguarde o resultado para excluir.")
-        session.context.pending_reminder = ReminderDeletion(
-            item["id"], item["revision"], item["status"], session.turn_id)
+        session.reminder_confirmation.pending = ReminderDeletion(
+            item["id"], item["revision"], item["status"], session.turn_id, session.runtime.scope)
         return ToolResult("needs_confirmation", "reminder_confirmation_required",
                           f"Você confirma a exclusão do lembrete {self.describe(item)}?")
 
     def confirmation_delivered(self, session):
-        pending = session.context.pending_reminder
+        pending = session.reminder_confirmation.pending
         if pending and pending.turn_id == session.turn_id:
             pending.expires = time.monotonic() + 60
 
     async def confirm(self, text, session):
-        pending = session.context.pending_reminder
+        pending = session.reminder_confirmation.pending
         if pending is None:
             return None
         answer = ANSWERS.get(folded(text))
         if answer is None:
             return None
-        session.context.pending_reminder = None
+        session.reminder_confirmation.pending = None
+        if (time.monotonic() >= pending.expires or pending.runtime_scope != session.runtime.scope
+                or not self.permitted(session)):
+            return "A confirmação expirou. Peça para excluir o lembrete novamente."
         if not answer:
             return "Tudo bem. Mantive o lembrete."
-        if time.monotonic() >= pending.expires or not self.permitted(session):
-            return "A confirmação expirou. Peça para excluir o lembrete novamente."
         try:
             await self.reminders.delete(pending.reminder_id, pending.revision, pending.status)
         except ReminderError as error:
