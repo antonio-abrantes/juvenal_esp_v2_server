@@ -17,6 +17,10 @@
     sleepy: "Sonolento", confused: "Confuso", worried: "Preocupado", wink: "Piscando",
     love: "Apaixonado", playful: "Brincalhão", silly: "Bobo", smirk: "Sorriso de canto",
     working_hard: "Concentrado", excited: "Animado", cool: "Estiloso", cry: "Chorando",
+    celebrate: "Comemorando", look_around: "Olhando ao redor", eye_twitch: "Transtornado",
+    troll_grin: "Sorriso travesso", side_eye: "Olhar de lado", scheming: "Maquinando",
+    wild_laugh: "Gargalhada", dazed: "Atônito", delighted: "Encantado",
+    skeptical: "Cético", tearful_smile: "Sorriso choroso", resigned: "Resignado",
   };
   const messages = {
     panel_credentials_required: "Configure PANEL_USERNAME e PANEL_PASSWORD no servidor para usar os controles.",

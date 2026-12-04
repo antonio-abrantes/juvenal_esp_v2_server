@@ -16,6 +16,9 @@ EXPRESSIONS = frozenset({
     "neutral", "listening", "thinking", "happy", "sad", "angry", "surprised",
     "talking", "sleepy", "confused", "worried", "wink", "love", "playful",
     "silly", "smirk", "working_hard", "excited", "cool", "cry",
+    "celebrate", "look_around", "eye_twitch",
+    "troll_grin", "side_eye", "scheming", "wild_laugh", "dazed", "delighted",
+    "skeptical", "tearful_smile", "resigned",
 })
 FIELDS = frozenset({
     "schema_version", "event_id", "kind", "device_id", "producer", "occurred_at",
