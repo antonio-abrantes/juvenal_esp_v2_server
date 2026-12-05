@@ -34,11 +34,22 @@ O servidor responde session.ready com session_id e turn_id, ambos novos, e paylo
 | playback.credit | ESP → servidor | consumed_bytes cumulativo, par, nunca maior que os bytes enviados |
 | playback.finished | ESP → servidor | total_bytes e total_samples iguais aos enviados, depois de output.end e do TX drenado |
 | session.cancel | ESP → servidor | Interrompe sessão; não desfaz ação externa já enviada |
+| session.finish | ESP → servidor | Fecha a sessão de forma ordenada. Descarta a captura em andamento ou aguarda o fim do turno ativo. |
 | session.error / session.end | Servidor → ESP | Falha/resultado terminal e fechamento; sem replay |
 
 input.end aceita complete, client_vad, server_vad, no_speech ou conversation_idle_timeout. capture_limit e outros motivos forçados abortam; não processar comando cortado. O ESP transmite continuamente por um ring reutilizável na área compartilhada com o diagnóstico WAV. Seu tamanho não é duração máxima de fala; seis segundos limitam somente a gravação WAV manual/legada. O servidor determina o fim normal pelo VAD e mantém ESP_MAX_INPUT_SECONDS (default30s a partir do início da fala) como proteção configurável; silencio aguardando pergunta usa apenas pré-buffer limitado a500ms, sem consumir esse prazo; nunca executar comando cortado ao atingir limite.
 
 VAD usa amostras PCM, não intervalo entre pacotes: três quadros de 20 ms acima do RMS inicial, seguidos de silêncio configurado (1,8 s padrão). O worker do ESP aplica HPF 80 Hz e ganho digital de 1,60× por padrão. O MicroWakeWord recebe áudio original. Overflow ou demora em respeitar input.stop terminam com erro.
+
+### Botão opcional do ESP32
+
+O firmware acrescenta `"activation": "button"` ao payload de `session.start` quando a conversa vem do botão. Sessões abertas pela palavra de ativação usam o envelope anterior, com os mesmos campos obrigatórios.
+
+O servidor envia um primeiro `session.ready` com `"greeting": true` e toca uma frase pronta por `output.start`, PCM e `output.end`. Depois de `playback.finished`, envia o `session.ready` de escuta. O ESP então envia `input.start` e `input.ready`. O timeout de inatividade começa na escuta. A saudação usa um TTS com saída PCM e requer playback no ESP32.
+
+O controle `session.finish` usa o `session_id` atual e payload vazio. Durante a escuta, o servidor descarta a captura. Durante o processamento ou playback, deixa o turno concluir sem abrir a próxima escuta. Em ambos os casos confirma com `session.end` e resultado `completed`. O toque longo usa o mesmo encerramento e controla a pausa no firmware.
+
+Valide a saudação e a escuta no servidor de desenvolvimento antes de atualizar a instalação de produção pelo repositório. O GPIO1, o funcionamento do botão e o encerramento durante a escuta foram confirmados com o servidor local no Windows.
 
 ### Áudio no Ao Vivo
 

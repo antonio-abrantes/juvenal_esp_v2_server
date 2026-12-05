@@ -56,6 +56,12 @@ No modo `endpoint`, o formato padrão é JSON `{"texto": "resposta final da IA"}
 
 `LOCAL_VOICE_ENABLED` controla wake/microfone do host, `STT_ENABLED` habilita a transcrição com o backend selecionado e `AUDIO_OUTPUT_DEVICE` escolhe somente a reprodução local. No modo endpoint, o aceite HTTP conclui a entrega do turno, sem presumir que um receptor externo terminou de falar. Na extensão WS v1, o ESP pode retomar a escuta na mesma conexão após essa entrega.
 
+### Botão opcional do ESP32
+
+Um ESP32 com botão pode abrir uma conversa com uma saudação curta. O servidor sintetiza a frase com o TTS configurado e aguarda a confirmação do playback PCM antes de abrir a escuta. A saudação não usa o LLM. Durante a conversa, o botão pode encerrar a escuta ou pedir que o servidor aguarde o fim do turno ativo antes de fechar a sessão.
+
+O modo por palavra de ativação continua disponível em montagens sem botão ou LED RGB externo, com as configurações atuais de voz. O fluxo de saudação, escuta e encerramento pelo botão foi validado no servidor local de desenvolvimento no Windows. [Contrato WebSocket](docs/esp32-websocket-mic.md#botão-opcional-do-esp32)
+
 ## Instalação e execução
 
 Use **Python 3.11** como referência. Há execução manual comprovada no Windows e execução nativa com systemd no Orange Pi 3B/Debian 12 ARM64. A compatibilidade e o desempenho em outros hosts precisam de avaliação própria.
