@@ -209,7 +209,17 @@ class PersonalMemoryTools:
         data = {"total": total, "next_cursor": None}
         if not total:
             label = "lembretes" if status == "todos" else f"lembretes {status}"
-            return ToolResult("success", "reminder_not_found", f"Não encontrei {label} para essa consulta.", data)
+            if subject:
+                label += " sobre esse assunto"
+            scope = ""
+            if "when" in args:
+                scope = " nesse horário"
+            elif "end_day" in args and args["end_day"] != args["start_day"]:
+                scope = " nesse período"
+            elif "start_day" in args:
+                scope = " nesse dia"
+            data["status"] = status
+            return ToolResult("success", "reminder_not_found", f"Você não tem {label}{scope}.", data)
         if cursor:
             stamp, reminder_id = cursor.split(":", 1)
             after = (int(stamp), reminder_id)
