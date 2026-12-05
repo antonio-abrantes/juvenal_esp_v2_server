@@ -73,13 +73,13 @@ class Reminders:
             await asyncio.gather(self.worker, return_exceptions=True)
         self.ready = False
 
-    def when(self, value):
+    def when(self, value, *, locale=None):
         if not isinstance(value, str) or not 16 <= len(value) <= 32 or value[10:11] != "T":
             raise ReminderError("reminder_date_invalid")
         try:
             date = datetime.fromisoformat(value)
             if date.tzinfo is None:
-                zone = self.get_locale().zone
+                zone = (locale or self.get_locale()).zone
                 if zone is not None:
                     first, second = date.replace(tzinfo=zone), date.replace(tzinfo=zone, fold=1)
                     if first.utcoffset() != second.utcoffset():
@@ -93,8 +93,9 @@ class Reminders:
                 raise
             raise ReminderError("reminder_date_invalid") from None
 
-    def local_date(self, stamp):
-        return datetime.fromtimestamp(stamp, timezone.utc).astimezone(self.get_locale().zone)
+    def local_date(self, stamp, *, locale=None):
+        zone = (locale or self.get_locale()).zone
+        return datetime.fromtimestamp(stamp, timezone.utc).astimezone(zone)
 
     def public(self, row):
         local = self.local_date(row["due_at"])
@@ -105,6 +106,19 @@ class Reminders:
     async def list(self):
         return await self.query("""SELECT * FROM reminders
             ORDER BY status NOT IN ('scheduled','sending'), due_at, id""")
+
+    async def search(self, *, start_at, end_at, statuses):
+        filters, parameters = [], []
+        if start_at is not None:
+            filters.append("due_at >= ? AND due_at < ?")
+            parameters.extend((start_at, end_at))
+        if statuses:
+            placeholders = ", ".join("?" for _ in statuses)
+            filters.append(f"status IN ({placeholders})")
+            parameters.extend(statuses)
+        where = " WHERE " + " AND ".join(filters) if filters else ""
+        return await self.query("SELECT id, text, due_at, status FROM reminders" + where +
+                                " ORDER BY due_at, id", *parameters)
 
     async def save(self, text, due_at, *, reminder_id=None, revision=None):
         if not isinstance(text, str) or not (text := text.strip()) or len(text) > 240 or not text.isprintable():

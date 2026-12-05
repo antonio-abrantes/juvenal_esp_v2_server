@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import queue
+import random
 import sys
 import threading
 import time
@@ -22,9 +23,14 @@ logger = logging.getLogger(__name__)
 FORMAT = {"sample_rate": 16000, "channels": 1, "sample_format": "s16le"}
 PREROLL_BYTES = 16000  # 500 ms; silencio de espera nunca acumula uma fala inteira.
 METER_INTERVAL = 0.2
+BUTTON_GREETINGS = ("Olá, em que posso ajudar?", "Oi, pode falar.", "Olá, estou ouvindo.")
 
 
 class ESPProtocolError(RuntimeError):
+    pass
+
+
+class ESPFinishRequested(Exception):
     pass
 
 
@@ -50,7 +56,7 @@ def preview(text):
 
 
 class ESPConnection:
-    def __init__(self, manager, ws, session, playback, window):
+    def __init__(self, manager, ws, session, playback, window, *, button=False):
         self.manager, self.ws, self.session = manager, ws, session
         self.playback, self.window = playback, window
         self.send_lock = asyncio.Lock()
@@ -69,6 +75,9 @@ class ESPConnection:
         self.stopped = False
         self.response = ""
         self.turns = 0
+        self.button = button
+        self.finish_requested = False
+        self.discard_input = False
 
     async def send(self, event, payload=None, terminal=False):
         if not terminal:
@@ -118,10 +127,20 @@ class ESPConnection:
                 self.enqueue("pcm", pcm)
                 continue
             message = read_control(packet.get("text"))
-            if (message.get("session_id") != self.session.session_id
-                    or message.get("turn_id") != self.session.turn_id):
-                raise ESPProtocolError("session_or_turn_mismatch")
             event, payload = message["event"], message["payload"]
+            if (message.get("session_id") != self.session.session_id
+                    or (event != "session.finish" and message.get("turn_id") != self.session.turn_id)):
+                raise ESPProtocolError("session_or_turn_mismatch")
+            if event == "session.finish":
+                if payload:
+                    raise ESPProtocolError("invalid_session_finish")
+                if not self.finish_requested:
+                    self.finish_requested = True
+                    if self.waiting_input or (self.receiving and not self.input_stopping):
+                        self.discard_input = True
+                        if self.incoming.empty():
+                            self.enqueue("finish", None)
+                continue
             if event == "session.cancel":
                 self.session.cancelled = True
                 raise ESPProtocolError("cancelled")
@@ -180,15 +199,21 @@ class ESPConnection:
         return True
 
     async def next_input(self, deadline):
+        if self.discard_input:
+            raise ESPFinishRequested()
         timeout = min(deadline, self.session.deadline) - time.monotonic()
         if timeout <= 0:
             raise ESPProtocolError("input_timeout")
         try:
             kind, payload = await asyncio.wait_for(self.incoming.get(), timeout)
         except TimeoutError:
+            if self.discard_input:
+                raise ESPFinishRequested() from None
             raise ESPProtocolError("input_timeout") from None
         if kind == "pcm":
             self.queued_bytes -= len(payload)
+        if self.discard_input:
+            raise ESPFinishRequested()
         return kind, payload
 
     def start_speech(self, source):
@@ -313,11 +338,28 @@ class ESPConnection:
                                 self.session.session_id, count / 32000, int(rms), speech, silence / 16000)
                     next_log = time.monotonic() + 2
 
+    async def send_ready(self, *, greeting=False):
+        payload = {**FORMAT,
+                   "output_mode": self.manager.engine.output.mode_for(self.session),
+                   "vad_start_rms": esp_settings.vad_start_rms,
+                   "conversation_events": True, "continuation": self.turns > 0}
+        if greeting:
+            payload["greeting"] = True
+        await self.send("session.ready", payload)
+
     async def run(self):
-        await self.manager.engine.event(self.session, "wake_word")
+        if not self.button:
+            await self.manager.engine.event(self.session, "wake_word")
         await self.manager.engine.event(self.session, "conversation_start")
+        if self.button:
+            output = self.manager.engine.output
+            await self.manager.engine.set_state("processing")
+            await self.send_ready(greeting=True)
+            await self.play_text(random.choice(BUTTON_GREETINGS), output.engine, output.worker)
         while True:
             self.session.check()
+            if self.finish_requested:
+                return "completed"
             opening = settings.voice_opening_filter and self.turns == 0
             if self.listen_deadline is not None and time.monotonic() >= self.listen_deadline:
                 return "inactivity"
@@ -330,11 +372,12 @@ class ESPConnection:
             self.session.deadline = float("inf")
             self.response = ""
             await self.manager.engine.set_state("listening")
-            await self.send("session.ready", {**FORMAT,
-                "output_mode": self.manager.engine.output.mode_for(self.session),
-                "vad_start_rms": esp_settings.vad_start_rms,
-                "conversation_events": True, "continuation": self.turns > 0})
+            if self.finish_requested:
+                return "completed"
+            await self.send_ready()
             audio = await self.capture()
+            if not audio and self.finish_requested:
+                return "completed"
             if audio is None:
                 return "inactivity"
             if not audio:
@@ -453,6 +496,8 @@ class ESPConnection:
         except asyncio.CancelledError:
             result, code = "cancelled", "server_shutdown"
             raise
+        except ESPFinishRequested:
+            result, code = "completed", ""
         except Exception as error:
             code = str(error) if isinstance(error, ESPProtocolError) else "session_failed"
             result = "cancelled" if code == "cancelled" else "error"
@@ -514,8 +559,10 @@ class ESPTransport:
             await ws.accept()
             hello = read_control(await asyncio.wait_for(ws.receive_text(), esp_settings.handshake_seconds))
             payload = hello["payload"]
+            start_fields = {"device_id", "playback", "playback_buffer_bytes", "conversation_events"}
+            button = payload.get("activation") == "button"
             if (hello["event"] != "session.start" or hello.get("session_id") or hello.get("turn_id")
-                    or set(payload) != {"device_id", "playback", "playback_buffer_bytes", "conversation_events"}
+                    or set(payload) != (start_fields | {"activation"} if button else start_fields)
                     or payload.get("conversation_events") is not True
                     or payload["device_id"] != settings.esp_device_id
                     or type(payload["playback"]) is not bool
@@ -527,11 +574,13 @@ class ESPTransport:
             if settings.output_mode == "esp32" and (
                     not payload["playback"] or self.engine.output.engine is None):
                 raise ESPProtocolError("esp32_playback_unavailable")
+            if button and (not payload["playback"] or not hasattr(self.engine.output.engine, "synthesize_pcm")):
+                raise ESPProtocolError("button_greeting_unavailable")
             session = await self.admit("esp32", "esp:" + settings.esp_device_id)
             logger.info("Sessao %s: WS v1 admitido; saida=%s playback=%s",
                         session.session_id, self.engine.output.mode_for(session), payload["playback"])
             connection = ESPConnection(self, ws, session, payload["playback"],
-                                       payload["playback_buffer_bytes"])
+                                       payload["playback_buffer_bytes"], button=button)
             self.connections.add(connection)
             await connection.serve()
         except asyncio.CancelledError:
