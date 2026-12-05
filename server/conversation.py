@@ -14,7 +14,7 @@ from light_context import RecentLights
 from llm_client import LLMError
 from locale_preferences import ServerLocale
 from runtime import CapacityBusy
-from tools.personal_memory import REMINDERS, SAVE_FACT, ReminderConfirmation
+from tools.personal_memory import CONSULT_REMINDERS, POLICY as PERSONAL_MEMORY_POLICY, ReminderConfirmation
 from tools.registry import ToolCall, ToolResult
 from voice_opening import BACKGROUND_SPEECH, END_LISTENING, VOICE_CONTROL_RESPONSES, VOICE_INSTRUCTIONS
 
@@ -356,7 +356,8 @@ class ConversationEngine:
                               "content": result.content()})
                 await self.event(session, "tool_result", name=call.name,
                                  status=result.status, code=result.code)
-                if definition and definition.read_only and result.status == "success":
+                if (definition and definition.read_only and result.status == "success"
+                        and call.name != CONSULT_REMINDERS):
                     await self.event(session, "information_sources", name=call.name, data=result.data)
         finally:
             # Cancelamento não pode deixar chamadas sem resultado no histórico.
@@ -453,10 +454,9 @@ class ConversationEngine:
                     or any(call.call_id in call_ids for call in calls)):
                 raise LLMError("tool_call_limit_or_duplicate")
             await begin_reply()
-            personal_calls = [call for call in calls if call.name in {SAVE_FACT, REMINDERS}]
-            if personal_calls:
+            if any(call.name in PERSONAL_MEMORY_POLICY for call in calls):
                 offered = {schema["function"]["name"] for schema in schemas}
-                if len(calls) != 1 or personal_calls[0].name not in offered:
+                if len(calls) != 1 or calls[0].name not in offered:
                     response = "Faça um pedido de memória ou lembrete por vez."
                 else:
                     result, = await self._batch(calls, session, trace)

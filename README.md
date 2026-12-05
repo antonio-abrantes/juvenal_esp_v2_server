@@ -215,9 +215,11 @@ O servidor atende na porta `8000` por padrão. Configure `PANEL_USERNAME` e `PAN
 | O que fazer | Exemplo e resultado |
 |---|---|
 | Guardar um fato | Diga “Lembra que o aniversário da Ana Paula é dia 10 de fevereiro”. O fato aparece em **Personalidade → Conhecimento** e pode ser consultado depois com “Quando é o aniversário da Ana Paula?”. |
-| Agendar um aviso | Diga “Me lembra daqui a dois minutos de desligar o forno” ou informe uma data e um horário. O Juvenal agenda o aviso usando o fuso configurado em **Configurações**. |
-| Listar avisos | Pergunte “Quais são os meus lembretes?”. No painel **Lembretes**, também é possível criar um aviso, editar os agendados e acompanhar a entrega. |
+| Agendar um aviso | Diga “Me lembra daqui a dois minutos de desligar o forno” ou “Anota dentista amanhã às nove”. O Juvenal agenda o aviso usando o fuso configurado em **Configurações**. |
+| Consultar a agenda | Pergunte “Tenho alguma coisa pendente?”, “O que tenho pra hoje?” ou “O que estava agendado ontem?”. Depois de consultar um dia, você pode perguntar “E amanhã?” na mesma conversa. |
 | Excluir um aviso | Diga “Exclua o lembrete de desligar o forno”. O Juvenal identifica o lembrete e pergunta se você confirma. Responda “sim” na mesma conversa em até 60 segundos. Pelo painel, use **Excluir** e confirme na interface. |
+
+Você também pode consultar por assunto com “Tem algum lembrete sobre o dentista?” ou por situação com “Quais lembretes de hoje já foram entregues?”. As datas seguem o fuso de **Configurações** e se referem ao horário agendado. Se houver mais resultados do que cabem na resposta, o Juvenal informa quantos faltam. Pergunte “Quais são os outros?” para continuar. No painel **Lembretes**, você pode criar avisos, editar os agendados e acompanhar a entrega.
 
 Os avisos usam a saída de áudio já configurada. A agenda local é criada automaticamente em `JUVENAL_DATA_DIR/reminders.sqlite3` e mantém os lembretes entre reinícios.
 
